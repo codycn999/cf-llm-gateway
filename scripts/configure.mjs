@@ -30,6 +30,24 @@ function randomValue(prefix = "", size = 32) {
   return `${prefix}${randomBytes(size).toString("base64url")}`;
 }
 
+function copyToClipboard(value) {
+  const candidates = process.platform === "win32"
+    ? [["clip.exe", []]]
+    : process.platform === "darwin"
+      ? [["pbcopy", []]]
+      : [["wl-copy", []], ["xclip", ["-selection", "clipboard"]]];
+
+  for (const [command, args] of candidates) {
+    const result = spawnSync(command, args, {
+      input: value,
+      encoding: "utf8",
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    if (result.status === 0) return true;
+  }
+  return false;
+}
+
 function updateWrangler(databaseName, databaseId) {
   const config = JSON.parse(readFileSync(wranglerPath, "utf8"));
   config.d1_databases = [{
@@ -86,6 +104,9 @@ const workerUrl = urls.find((url) => url.includes("workers.dev"))?.replace(/[),.
 
 rl.close();
 console.log("\n初始化完成。管理员令牌只在这里显示，请立即保存：\n");
-console.log(`Admin Token: ${adminToken}`);
+const tokenCopied = copyToClipboard(adminToken);
+console.log(tokenCopied
+  ? "Admin Token: 已复制到系统剪贴板（日志中不显示明文）"
+  : `Admin Token: ${adminToken}`);
 console.log(`Admin URL:   ${workerUrl ? `${workerUrl}/admin/` : "https://你的域名/admin/"}`);
 console.log("\n供应商与用户调用 Key 均在管理后台创建。请将更新后的 wrangler.jsonc 提交到 GitHub。\n");
