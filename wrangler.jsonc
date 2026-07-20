@@ -12,7 +12,7 @@
     {
       "binding": "DB",
       "database_name": "dual-protocol-llm-gateway",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "abed0c31-cbcc-49d9-be3a-18a3bdf8cc19",
       "migrations_dir": "migrations"
     }
   ],
