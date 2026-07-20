@@ -3,10 +3,11 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
+import { fileURLToPath } from "node:url";
 
 const rl = createInterface({ input, output });
-const npx = process.platform === "win32" ? "npx.cmd" : "npx";
 const wranglerPath = new URL("../wrangler.jsonc", import.meta.url);
+const wranglerCli = fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url));
 
 async function ask(label, fallback = "") {
   const suffix = fallback ? ` [${fallback}]` : "";
@@ -15,13 +16,14 @@ async function ask(label, fallback = "") {
 }
 
 function run(args, options = {}) {
-  const result = spawnSync(npx, ["wrangler", ...args], {
+  const result = spawnSync(process.execPath, [wranglerCli, ...args], {
     encoding: "utf8",
     stdio: options.input ? ["pipe", "pipe", "pipe"] : "pipe",
     input: options.input ? `${options.input}\n` : undefined,
   });
   const combined = `${result.stdout ?? ""}${result.stderr ?? ""}`;
   if (options.show !== false) process.stdout.write(combined);
+  if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`wrangler ${args.join(" ")} 执行失败。`);
   return combined;
 }
