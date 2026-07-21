@@ -1,9 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleAdminApi } from "../src/admin";
 import type { Env } from "../src/types";
 
 const ROOT_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const PEPPER = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+
+afterEach(() => vi.unstubAllGlobals());
 
 class FakeStatement {
   values: unknown[] = [];
@@ -77,5 +79,23 @@ describe("administrator API", () => {
     const storedValues = batches[0]!.flatMap((statement) => statement.values).map(String);
     expect(storedValues).not.toContain(payload.secret);
     expect(storedValues.some((value) => value.length > 35 && !value.startsWith("sk-gw-"))).toBe(true);
+  });
+
+  it("fetches a selectable model catalog with unsaved endpoint credentials", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe("https://api.example/v1/models");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer temporary-key");
+      return new Response(JSON.stringify({
+        data: [{ id: "gpt-z" }, { id: "gpt-a" }, { id: "gpt-a" }],
+      }), { headers: { "content-type": "application/json" } });
+    }));
+    const { env } = fakeEnv();
+    const result = await handleAdminApi(adminRequest("/admin/api/provider-models", {
+      protocol: "openai",
+      baseUrl: "https://api.example/v1",
+      apiKey: "temporary-key",
+    }), env);
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({ ok: true, models: ["gpt-a", "gpt-z"] });
   });
 });

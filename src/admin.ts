@@ -369,6 +369,54 @@ async function testEndpoint(env: Env, providerId: string, protocol: ProviderProt
     models: [{ alias: "test", upstream: "test" }],
     anthropicVersion: endpoint.anthropic_version ?? "2023-06-01",
   };
+  return modelCatalog(provider);
+}
+
+async function previewModelCatalog(env: Env, value: JsonObject): Promise<Response> {
+  const protocol = value.protocol;
+  if (protocol !== "openai" && protocol !== "anthropic") {
+    throw new GatewayError(400, "invalid_request", "protocol must be openai or anthropic.");
+  }
+
+  const providerId = typeof value.providerId === "string" ? value.providerId.trim() : "";
+  const stored = providerId
+    ? await env.DB.prepare(`
+        SELECT * FROM provider_endpoints WHERE provider_id = ?1 AND protocol = ?2 LIMIT 1
+      `).bind(providerId, protocol).first<EndpointRow>()
+    : null;
+  const baseUrl = value.baseUrl === undefined && stored
+    ? stored.base_url
+    : validateBaseUrl(value.baseUrl);
+  let apiKey = typeof value.apiKey === "string" ? value.apiKey.trim() : "";
+  if (!apiKey && stored) {
+    apiKey = await decryptSecret(
+      stored.api_key_ciphertext,
+      stored.api_key_nonce,
+      env.CONFIG_ENCRYPTION_KEY,
+      credentialContext(stored.provider_id, protocol, stored.key_version),
+    );
+  }
+  if (!apiKey) throw new GatewayError(400, "invalid_request", `${protocol} endpoint API Key is required to fetch models.`);
+  if (apiKey.length > 2048 || /[\r\n]/.test(apiKey)) {
+    throw new GatewayError(400, "invalid_request", `${protocol} endpoint API Key is invalid.`);
+  }
+
+  const anthropicVersion = protocol === "anthropic"
+    ? (typeof value.anthropicVersion === "string" && value.anthropicVersion.trim()
+      ? value.anthropicVersion.trim()
+      : stored?.anthropic_version ?? "2023-06-01")
+    : undefined;
+  return modelCatalog({
+    id: providerId || "preview",
+    protocol,
+    baseUrl,
+    apiKey,
+    models: [{ alias: "preview", upstream: "preview" }],
+    anthropicVersion,
+  });
+}
+
+async function modelCatalog(provider: ProviderConfig): Promise<Response> {
   const started = Date.now();
   let upstream: Response;
   try {
@@ -390,9 +438,12 @@ async function testEndpoint(env: Env, providerId: string, protocol: ProviderProt
   const text = await upstream.text();
   try {
     const parsed = record(JSON.parse(text));
-    if (Array.isArray(parsed.data)) {
-      models = parsed.data.map((item) => String(record(item).id ?? "")).filter(Boolean).slice(0, 200);
-    }
+    const items = Array.isArray(parsed.data) ? parsed.data : Array.isArray(parsed.models) ? parsed.models : [];
+    models = [...new Set(items.map((item) => {
+      if (typeof item === "string") return item;
+      const model = record(item);
+      return String(model.id ?? model.name ?? model.model ?? "");
+    }).filter(Boolean))].sort().slice(0, 500);
     upstreamMessage = String(record(parsed.error).message ?? parsed.message ?? "");
   } catch { upstreamMessage = text.slice(0, 300); }
   if (upstream.status >= 300 && upstream.status < 400) {
@@ -476,6 +527,9 @@ export async function handleAdminApi(request: Request, env: Env): Promise<Respon
   if (path === "/admin/api/providers") {
     if (request.method === "GET") return response(await providerPayload(env));
     if (request.method === "POST") return createProvider(env, identity, validateProviderInput(await body(request), true));
+  }
+  if (path === "/admin/api/provider-models" && request.method === "POST") {
+    return previewModelCatalog(env, await body(request));
   }
   const providerMatch = /^\/admin\/api\/providers\/([^/]+)$/.exec(path);
   if (providerMatch) {

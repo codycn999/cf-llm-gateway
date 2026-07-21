@@ -143,6 +143,7 @@
         <div class="endpoint-fields">
           <label><span>Base URL</span><input id="openaiBaseUrl" type="url" placeholder="https://api.example.com/v1"></label>
           <label><span>API Key <em id="openaiKeyHint"></em></span><input id="openaiApiKey" type="password" autocomplete="new-password" placeholder="新建时必填；编辑时留空表示不变"></label>
+          <div class="endpoint-action"><span>模型列表</span><button class="button secondary small" data-fetch-models="openai" type="button">拉取模型</button></div>
         </div>
       </fieldset>
 
@@ -154,6 +155,7 @@
           <label><span>Base URL</span><input id="anthropicBaseUrl" type="url" placeholder="https://api.example.com/v1"></label>
           <label><span>API Key <em id="anthropicKeyHint"></em></span><input id="anthropicApiKey" type="password" autocomplete="new-password" placeholder="新建时必填；编辑时留空表示不变"></label>
           <label><span>API Version</span><input id="anthropicVersion" value="2023-06-01"></label>
+          <div class="endpoint-action"><span>模型列表</span><button class="button secondary small" data-fetch-models="anthropic" type="button">拉取模型</button></div>
         </div>
       </fieldset>
 
@@ -162,6 +164,8 @@
         <button class="button ghost small" id="addModelButton" type="button">＋ 添加模型</button>
       </div>
       <div id="modelRows" class="model-rows"></div>
+      <datalist id="modelCatalog-openai"></datalist>
+      <datalist id="modelCatalog-anthropic"></datalist>
 
       <p class="form-error" id="providerError" role="alert"></p>
       <div class="modal-actions">

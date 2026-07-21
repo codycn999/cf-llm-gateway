@@ -3,6 +3,7 @@ const state = {
   providers: [],
   keys: [],
   audit: [],
+  modelCatalogs: { openai: [], anthropic: [] },
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -155,7 +156,7 @@ function endpointToggle(protocol) {
   const checkbox = $(`#${protocol}Enabled`);
   const fieldset = checkbox.closest("fieldset");
   fieldset.classList.toggle("enabled", checkbox.checked);
-  $$(`input, select`, fieldset).filter((input) => input !== checkbox).forEach((input) => { input.disabled = !checkbox.checked; });
+  $$(`input, select, button`, fieldset).filter((input) => input !== checkbox).forEach((input) => { input.disabled = !checkbox.checked; });
   updateProtocolOptions();
 }
 
@@ -166,6 +167,22 @@ function updateProtocolOptions() {
     select.innerHTML = active.map((protocol) => `<option value="${protocol}">${protocol}</option>`).join("");
     if (active.includes(current)) select.value = current;
   });
+  updateModelCatalogs();
+}
+
+function updateModelCatalogs() {
+  for (const protocol of ["openai", "anthropic"]) {
+    $(`#modelCatalog-${protocol}`).innerHTML = state.modelCatalogs[protocol]
+      .map((model) => `<option value="${escapeHtml(model)}"></option>`).join("");
+  }
+  $$(".model-row").forEach((row) => {
+    const protocol = $(".model-protocol", row).value || "openai";
+    const input = $(".model-upstream", row);
+    input.setAttribute("list", `modelCatalog-${protocol}`);
+    input.placeholder = state.modelCatalogs[protocol].length
+      ? "从列表选择或手工输入"
+      : "先拉取模型或手工输入模型 ID";
+  });
 }
 
 function addModelRow(model = {}) {
@@ -173,7 +190,7 @@ function addModelRow(model = {}) {
   row.className = "model-row";
   row.innerHTML = `
     <label><span>公开别名</span><input class="model-alias" maxlength="160" required placeholder="sonnet-main" value="${escapeHtml(model.alias || "")}"></label>
-    <label><span>真实模型</span><input class="model-upstream" maxlength="200" required placeholder="claude-sonnet-4-6" value="${escapeHtml(model.upstream || "")}"></label>
+    <label><span>真实模型</span><input class="model-upstream" maxlength="200" required autocomplete="off" value="${escapeHtml(model.upstream || "")}"></label>
     <label><span>原生协议</span><select class="model-protocol"></select></label>
     <button class="remove-model" type="button" aria-label="删除模型">×</button>
   `;
@@ -184,6 +201,7 @@ function addModelRow(model = {}) {
 
 function openProviderDialog(provider = null) {
   $("#providerForm").reset();
+  state.modelCatalogs = { openai: [], anthropic: [] };
   $("#providerId").value = provider?.id || "";
   $("#providerName").value = provider?.name || "";
   $("#providerDialogTitle").textContent = provider ? "编辑供应商" : "添加供应商";
@@ -191,6 +209,7 @@ function openProviderDialog(provider = null) {
   $("#modelRows").innerHTML = "";
   for (const protocol of ["openai", "anthropic"]) {
     const endpoint = provider?.endpoints.find((item) => item.protocol === protocol);
+    $(`[data-fetch-models="${protocol}"]`).textContent = "拉取模型";
     $(`#${protocol}Enabled`).checked = Boolean(endpoint) || (!provider && protocol === "openai");
     $(`#${protocol}BaseUrl`).value = endpoint?.baseUrl || "";
     $(`#${protocol}ApiKey`).value = "";
@@ -258,6 +277,37 @@ async function testProvider(providerId, protocol, button) {
   finally { button.textContent = original; button.disabled = false; }
 }
 
+async function fetchProviderModels(protocol, button) {
+  const original = button.textContent;
+  button.textContent = "拉取中…";
+  button.disabled = true;
+  $("#providerError").textContent = "";
+  try {
+    const payload = {
+      providerId: $("#providerId").value || undefined,
+      protocol,
+      baseUrl: $(`#${protocol}BaseUrl`).value.trim(),
+      apiKey: $(`#${protocol}ApiKey`).value.trim() || undefined,
+    };
+    if (protocol === "anthropic") payload.anthropicVersion = $("#anthropicVersion").value.trim();
+    const result = await api("/admin/api/provider-models", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    state.modelCatalogs[protocol] = result.models || [];
+    updateModelCatalogs();
+    button.textContent = `已获取 ${state.modelCatalogs[protocol].length} 个`;
+    toast(state.modelCatalogs[protocol].length
+      ? `${protocol} 模型列表已更新`
+      : `${protocol} 连接成功，但供应商未返回模型列表`);
+  } catch (error) {
+    $("#providerError").textContent = error.message;
+    button.textContent = original;
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function createKey(event) {
   event.preventDefault();
   $("#keyError").textContent = "";
@@ -284,6 +334,7 @@ document.addEventListener("click", async (event) => {
   }
   if (target.dataset.editProvider) openProviderDialog(state.providers.find((provider) => provider.id === target.dataset.editProvider));
   if (target.dataset.testProvider) await testProvider(target.dataset.testProvider, target.dataset.protocol, target);
+  if (target.dataset.fetchModels) await fetchProviderModels(target.dataset.fetchModels, target);
   if (target.dataset.disableProvider && confirm("停用后该供应商的模型将立即无法调用。继续吗？")) {
     try { await api(`/admin/api/providers/${target.dataset.disableProvider}`, { method: "DELETE" }); await refreshAll(); toast("供应商已停用"); }
     catch (error) { toast(error.message, "error"); }
@@ -319,5 +370,8 @@ $("#copySecretButton").addEventListener("click", async () => {
 for (const protocol of ["openai", "anthropic"]) {
   $(`#${protocol}Enabled`).addEventListener("change", () => endpointToggle(protocol));
 }
+$("#modelRows").addEventListener("change", (event) => {
+  if (event.target.classList.contains("model-protocol")) updateModelCatalogs();
+});
 
 authenticate();
