@@ -101,13 +101,44 @@ async function callUpstream(
   if (provider.protocol === "anthropic" && beta) headers.set("anthropic-beta", beta);
   const idempotencyKey = inbound.headers.get("idempotency-key");
   if (idempotencyKey) headers.set("idempotency-key", idempotencyKey);
-  return fetch(upstreamUrl(provider, endpoint), {
+  return fetchUpstream(provider, endpoint, {
     method: "POST",
     headers,
     body: JSON.stringify(body),
-    redirect: "error",
     signal: inbound.signal,
   });
+}
+
+async function fetchUpstream(
+  provider: ResolvedModel["provider"],
+  endpoint: string,
+  init: RequestInit,
+): Promise<Response> {
+  try {
+    const upstream = await fetch(upstreamUrl(provider, endpoint), {
+      ...init,
+      redirect: "manual",
+    });
+    if (upstream.status >= 300 && upstream.status < 400) {
+      const location = upstream.headers.get("location");
+      throw new GatewayError(
+        502,
+        "upstream_redirect",
+        location
+          ? `Upstream redirected ${endpoint} to ${location}`
+          : `Upstream redirected ${endpoint} without a Location header.`,
+      );
+    }
+    return upstream;
+  } catch (error) {
+    if (error instanceof GatewayError) throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new GatewayError(
+      502,
+      "upstream_connection_error",
+      `Unable to reach upstream ${endpoint}: ${detail.slice(0, 200)}`,
+    );
+  }
 }
 
 async function translatedUpstreamError(upstream: Response, protocol: ClientProtocol): Promise<Response> {
@@ -137,11 +168,10 @@ async function nativeForward(
   const outgoingBody = resolved.alias === resolved.upstream
     ? rawBody
     : JSON.stringify({ ...body, model: resolved.upstream });
-  const upstream = await fetch(upstreamUrl(resolved.provider, endpointPath), {
+  const upstream = await fetchUpstream(resolved.provider, endpointPath, {
     method: "POST",
     headers,
     body: outgoingBody,
-    redirect: "error",
     signal: request.signal,
   });
   return new Response(upstream.body, {

@@ -132,4 +132,27 @@ describe("worker routing", () => {
     expect(response.status).toBe(401);
     expect(upstream).not.toHaveBeenCalled();
   });
+
+  it("reports an upstream network failure without returning an internal error", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("network unavailable")));
+    const request = new Request("https://gateway.example/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { authorization: "Bearer sk-gw-test", "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt", messages: [{ role: "user", content: "hello" }] }),
+    });
+    const response = await worker.fetch(request, await envWith({
+      id: "openai",
+      protocol: "openai",
+      baseUrl: "https://api.openai.example/v1",
+      apiKey: "upstream-secret",
+      models: [{ alias: "gpt", upstream: "gpt" }],
+    }), context());
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({
+      error: {
+        code: "upstream_connection_error",
+        message: expect.stringContaining("network unavailable"),
+      },
+    });
+  });
 });
