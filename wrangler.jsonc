@@ -3,6 +3,9 @@
   "name": "dual-protocol-llm-gateway",
   "main": "src/index.ts",
   "compatibility_date": "2026-07-20",
+  "placement": {
+    "region": "aws:ap-southeast-1"
+  },
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
