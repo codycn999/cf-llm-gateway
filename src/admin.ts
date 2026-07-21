@@ -370,11 +370,21 @@ async function testEndpoint(env: Env, providerId: string, protocol: ProviderProt
     anthropicVersion: endpoint.anthropic_version ?? "2023-06-01",
   };
   const started = Date.now();
-  const upstream = await fetch(upstreamUrl(provider, "/models"), {
-    method: "GET",
-    headers: upstreamHeaders(provider),
-    redirect: "error",
-  });
+  let upstream: Response;
+  try {
+    upstream = await fetch(upstreamUrl(provider, "/models"), {
+      method: "GET",
+      headers: upstreamHeaders(provider),
+      redirect: "manual",
+    });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new GatewayError(
+      502,
+      "upstream_connection_error",
+      `Unable to reach the upstream models endpoint: ${detail.slice(0, 200)}`,
+    );
+  }
   let models: string[] = [];
   let upstreamMessage = "";
   const text = await upstream.text();
@@ -385,6 +395,12 @@ async function testEndpoint(env: Env, providerId: string, protocol: ProviderProt
     }
     upstreamMessage = String(record(parsed.error).message ?? parsed.message ?? "");
   } catch { upstreamMessage = text.slice(0, 300); }
+  if (upstream.status >= 300 && upstream.status < 400) {
+    const location = upstream.headers.get("location");
+    upstreamMessage = location
+      ? `Upstream redirected the models endpoint to ${location}`
+      : "Upstream redirected the models endpoint without a Location header.";
+  }
   return response({
     ok: upstream.ok,
     status: upstream.status,
