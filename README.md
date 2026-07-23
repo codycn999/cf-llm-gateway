@@ -1,4 +1,4 @@
-# Cloudflare 双协议大模型网关
+# Cloudflare 双协议 LLM 网关
 
 一个运行于 Cloudflare Workers 的小型 OpenAI/Anthropic 双协议聚合网关。代码通过 GitHub 自动部署；供应商地址、上游 Key、模型路由和用户调用 Key 在管理后台运行时维护，不需要重新部署。
 
