@@ -17,6 +17,7 @@ const state = {
   key: initialProfile?.secret || sessionStorage.getItem("gateway-chat-key") || "",
   keyProfiles: initialProfiles,
   activeProfileId: initialProfile?.id || "",
+  adminToken: sessionStorage.getItem("gateway-admin-token") || "",
   models: [],
   messages: [],
   connected: false,
@@ -66,14 +67,58 @@ function saveKeyProfiles() {
   else sessionStorage.removeItem("gateway-chat-active-key-id");
 }
 
+function adminHeaders() {
+  const headers = new Headers();
+  if (state.adminToken) headers.set("authorization", `Bearer ${state.adminToken}`);
+  return headers;
+}
+
+async function loadAdminKeyProfiles() {
+  try {
+    const response = await fetch("/admin/api/gateway-keys", { headers: adminHeaders() });
+    if (!response.ok) return;
+    const payload = await response.json();
+    const adminKeys = Array.isArray(payload.keys) ? payload.keys : [];
+    const existingProfiles = new Map(state.keyProfiles.map((profile) => [profile.id, profile]));
+    const adminProfiles = adminKeys
+      .filter((key) => key?.enabled && key?.recoverable)
+      .map((key) => ({
+        id: key.id,
+        name: key.name,
+        secret: existingProfiles.get(key.id)?.secret || "",
+        hint: key.hint,
+        managed: true,
+      }));
+    const knownAdminIds = new Set(adminKeys.map((key) => key?.id).filter(Boolean));
+    state.keyProfiles = [
+      ...adminProfiles,
+      ...state.keyProfiles.filter((profile) => !knownAdminIds.has(profile.id)),
+    ];
+    renderKeyProfiles();
+  } catch {
+    // Non-admin users can continue to enter a gateway key manually.
+  }
+}
+
+async function revealAdminKey(profile) {
+  const response = await fetch(`/admin/api/gateway-keys/${encodeURIComponent(profile.id)}/reveal`, {
+    method: "POST",
+    headers: adminHeaders(),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  const payload = await response.json();
+  profile.name = payload.name || profile.name;
+  profile.secret = payload.secret;
+  return profile.secret;
+}
+
 function renderKeyProfiles() {
-  const field = $("#keyProfileField");
   const select = $("#keyProfileSelect");
-  field.hidden = state.keyProfiles.length === 0;
   select.replaceChildren(...state.keyProfiles.map((profile) => {
     const option = document.createElement("option");
     option.value = profile.id;
-    option.textContent = `${profile.name || "未命名"} · …${profile.secret.slice(-4)}`;
+    const suffix = profile.secret?.slice(-4) || profile.hint?.slice(-4) || "----";
+    option.textContent = `${profile.name || "未命名"} · …${suffix}`;
     return option;
   }));
   const manual = document.createElement("option");
@@ -207,17 +252,29 @@ function forgetKey() {
   $("#gatewayKey").focus();
 }
 
-function selectKeyProfile() {
+async function selectKeyProfile() {
   state.controller?.abort();
-  const profileId = $("#keyProfileSelect").value;
+  const select = $("#keyProfileSelect");
+  const profileId = select.value;
   const profile = state.keyProfiles.find((candidate) => candidate.id === profileId);
-  state.activeProfileId = profile?.id || "";
-  state.key = profile?.secret || "";
-  $("#gatewayKey").value = state.key;
-  saveKeyProfiles();
   resetConnectionUi();
-  if (profile) connect();
-  else $("#gatewayKey").focus();
+  state.activeProfileId = profile?.id || "";
+  select.disabled = true;
+  try {
+    state.key = profile?.secret || (profile?.managed ? await revealAdminKey(profile) : "");
+    $("#gatewayKey").value = state.key;
+    saveKeyProfiles();
+    if (profile) await connect();
+    else $("#gatewayKey").focus();
+  } catch (error) {
+    state.activeProfileId = "";
+    state.key = "";
+    $("#gatewayKey").value = "";
+    saveKeyProfiles();
+    $("#connectionError").textContent = error instanceof Error ? error.message : String(error);
+  } finally {
+    select.disabled = false;
+  }
 }
 
 function timeLabel() {
@@ -512,7 +569,12 @@ $$("[data-prompt]").forEach((button) => {
   });
 });
 
-renderKeyProfiles();
-$("#gatewayKey").value = state.key;
-setConnected(false);
-if (state.key) connect();
+async function initialize() {
+  renderKeyProfiles();
+  $("#gatewayKey").value = state.key;
+  setConnected(false);
+  await loadAdminKeyProfiles();
+  if (state.key) await connect();
+}
+
+initialize();
