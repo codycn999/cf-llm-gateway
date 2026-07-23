@@ -58,8 +58,9 @@ interface EndpointRow {
 }
 
 interface OpenAICapabilities {
-  chatCompletions: boolean;
-  responses: boolean;
+  // true = supported, false = not implemented, null = could not determine.
+  chatCompletions: boolean | null;
+  responses: boolean | null;
 }
 
 interface ModelRow {
@@ -586,24 +587,44 @@ async function fetchModelCatalog(provider: ProviderConfig): Promise<CatalogResul
 }
 
 /**
- * Detects whether an upstream path exists by POSTing an intentionally empty
- * body. A 404/405/501 (or a redirect) means the route is not implemented; any
- * other status — including a 400 validation error or a 401/403 auth rejection —
- * proves the route is present. This never spends tokens.
+ * Detects whether an upstream request surface exists by POSTing an intentionally
+ * empty body — this never spends tokens. Returns true (route present), false
+ * (not implemented), or null (could not determine, e.g. a network error or a
+ * transient 5xx).
+ *
+ * The signal is the response *shape*, not just the status code: an OpenAI-style
+ * error envelope (`{"error": {...}}`) means the API framework handled the
+ * request, so the route exists even when the status is 404 (e.g. a
+ * "model not found"). A bare proxy 404 — HTML, or a string `error` such as
+ * Moonshot's `{"error":"url.not_found"}` — means the route is not implemented.
  */
 async function probeEndpointExists(provider: ProviderConfig, endpointPath: string): Promise<boolean | null> {
+  let upstream: Response;
   try {
-    const upstream = await fetch(upstreamUrl(provider, endpointPath), {
+    upstream = await fetch(upstreamUrl(provider, endpointPath), {
       method: "POST",
       headers: upstreamHeaders(provider),
       body: "{}",
       redirect: "manual",
     });
-    if (upstream.status >= 300 && upstream.status < 400) return false;
-    return ![404, 405, 501].includes(upstream.status);
   } catch {
     return null;
   }
+  // A redirect is not a normal API response; do not claim the route exists.
+  if (upstream.status >= 300 && upstream.status < 400) return false;
+  // 2xx, plus the usual "route exists but request rejected" statuses.
+  if (upstream.ok || [400, 401, 403, 409, 422, 429].includes(upstream.status)) return true;
+  let text = "";
+  try { text = await upstream.text(); } catch { return null; }
+  try {
+    const parsed = JSON.parse(text) as { error?: unknown };
+    if (parsed && typeof parsed.error === "object" && parsed.error !== null && !Array.isArray(parsed.error)) {
+      return true;
+    }
+  } catch { /* non-JSON body: fall through */ }
+  // A 5xx without an API-style body is more likely transient than a real 404.
+  if (upstream.status >= 500 && upstream.status !== 501) return null;
+  return false;
 }
 
 /** Probes the two OpenAI request surfaces. Returns null only if neither probe reached the upstream. */
@@ -613,7 +634,12 @@ export async function probeOpenAICapabilities(provider: ProviderConfig): Promise
     probeEndpointExists(provider, "/responses"),
   ]);
   if (chat === null && responses === null) return null;
-  return { chatCompletions: chat === true, responses: responses === true };
+  // Preserve null (unknown) — never report an unreachable probe as "unsupported".
+  return { chatCompletions: chat, responses };
+}
+
+function capabilityFlag(value: boolean | null): number | null {
+  return value === null ? null : value ? 1 : 0;
 }
 
 async function persistCapabilities(env: Env, endpointId: string, capabilities: OpenAICapabilities): Promise<void> {
@@ -621,7 +647,12 @@ async function persistCapabilities(env: Env, endpointId: string, capabilities: O
     UPDATE provider_endpoints
     SET supports_chat = ?1, supports_responses = ?2, capabilities_checked_at = ?3
     WHERE id = ?4
-  `).bind(capabilities.chatCompletions ? 1 : 0, capabilities.responses ? 1 : 0, now(), endpointId).run();
+  `).bind(
+    capabilityFlag(capabilities.chatCompletions),
+    capabilityFlag(capabilities.responses),
+    now(),
+    endpointId,
+  ).run();
 }
 
 interface CatalogReport {

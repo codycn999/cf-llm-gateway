@@ -90,20 +90,25 @@ function render() {
   renderAudit();
 }
 
-function capabilityText(supportsChat, supportsResponses) {
-  if (supportsChat && supportsResponses) return { text: "Chat + Responses", cls: "both" };
-  if (supportsChat) return { text: "仅 Chat", cls: "partial" };
-  if (supportsResponses) return { text: "仅 Responses", cls: "partial" };
+function capabilitySummary(chat, responses) {
+  const unknown = (value) => value === null || value === undefined;
+  if (unknown(chat) || unknown(responses)) return { text: "检测未完成", cls: "unknown" };
+  if (chat && responses) return { text: "Chat + Responses", cls: "both" };
+  if (chat) return { text: "仅 Chat", cls: "partial" };
+  if (responses) return { text: "仅 Responses", cls: "partial" };
   return { text: "均不支持", cls: "none" };
 }
 
 function capabilityBadge(endpoint) {
   if (endpoint.protocol !== "openai") return "";
-  if (endpoint.supportsChat === null || endpoint.supportsChat === undefined) {
+  if (!endpoint.capabilitiesCheckedAt) {
     return `<span class="cap-badge unknown" title="尚未探测。点击“测试连接”检测该上游支持哪些 OpenAI 端点。">端点未检测</span>`;
   }
-  const { text, cls } = capabilityText(endpoint.supportsChat, endpoint.supportsResponses);
-  return `<span class="cap-badge ${cls}" title="最近一次测试探测到的 OpenAI 请求端点支持情况">${text}</span>`;
+  const { text, cls } = capabilitySummary(endpoint.supportsChat, endpoint.supportsResponses);
+  const title = cls === "unknown"
+    ? "部分端点未能探测，请重试“测试连接”"
+    : "最近一次测试探测到的 OpenAI 请求端点支持情况";
+  return `<span class="cap-badge ${cls}" title="${title}">${text}</span>`;
 }
 
 function renderProviders() {
@@ -356,7 +361,7 @@ async function testProvider(providerId, protocol, button) {
       method: "POST", body: JSON.stringify({ protocol }),
     });
     const caps = result.capabilities
-      ? ` · ${capabilityText(result.capabilities.chatCompletions, result.capabilities.responses).text}`
+      ? ` · ${capabilitySummary(result.capabilities.chatCompletions, result.capabilities.responses).text}`
       : "";
     toast(`${protocol} 连接正常 · ${result.latencyMs}ms${result.models.length ? ` · 发现 ${result.models.length} 个模型` : ""}${caps}`);
     if (result.capabilities) await refreshAll();

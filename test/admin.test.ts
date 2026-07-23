@@ -224,6 +224,45 @@ describe("administrator API", () => {
     expect(await probeOpenAICapabilities(provider)).toEqual({ chatCompletions: true, responses: false });
   });
 
+  it("treats an OpenAI-style error envelope as proof the route exists (Moonshot 401 / 404)", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "https://api.moonshot.cn/v1/chat/completions") {
+        // Auth is checked at the API layer: envelope error means the route exists.
+        return new Response(JSON.stringify({ error: { message: "Incorrect API key", type: "incorrect_api_key_error" } }), { status: 401 });
+      }
+      if (url === "https://api.moonshot.cn/v1/responses") {
+        // Proxy-level 404 with a *string* error → route genuinely missing.
+        return new Response(JSON.stringify({ code: 5, error: "url.not_found", message: "没找到对象", status: false }), { status: 404 });
+      }
+      throw new Error(`unexpected probe url: ${url}`);
+    }));
+    const provider: ProviderConfig = {
+      id: "test",
+      protocol: "openai",
+      baseUrl: "https://api.moonshot.cn/v1",
+      apiKey: "temporary-key",
+      models: [],
+    };
+    expect(await probeOpenAICapabilities(provider)).toEqual({ chatCompletions: true, responses: false });
+  });
+
+  it("keeps an unreachable probe as unknown (null) rather than reporting it unsupported", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "https://api.example/v1/chat/completions") throw new Error("connection reset");
+      return new Response(JSON.stringify({ error: "url.not_found" }), { status: 404 });
+    }));
+    const provider: ProviderConfig = {
+      id: "test",
+      protocol: "openai",
+      baseUrl: "https://api.example/v1",
+      apiKey: "temporary-key",
+      models: [],
+    };
+    expect(await probeOpenAICapabilities(provider)).toEqual({ chatCompletions: null, responses: false });
+  });
+
   it("reports null capabilities when the upstream is unreachable", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("network down"); }));
     const provider: ProviderConfig = {
