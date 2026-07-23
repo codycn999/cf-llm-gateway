@@ -50,6 +50,11 @@ export interface AdminIdentity {
   email?: string;
 }
 
+export interface GatewayKeyIdentity {
+  id: string;
+  name: string;
+}
+
 export class GatewayError extends Error {
   constructor(
     public readonly status: number,

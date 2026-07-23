@@ -55,16 +55,21 @@ function isModelsPath(pathname: string): ClientProtocol | null {
   return null;
 }
 
-function modelList(aliases: string[], protocol: ClientProtocol): JsonObject {
+function modelList(aliases: string[], protocol: ClientProtocol, gatewayKeyName: string): JsonObject {
   if (protocol === "anthropic") {
     return {
       data: aliases.map((id) => ({ type: "model", id, display_name: id, created_at: "1970-01-01T00:00:00Z" })),
       has_more: false,
       first_id: aliases[0] ?? null,
       last_id: aliases.at(-1) ?? null,
+      gateway_key: { name: gatewayKeyName },
     };
   }
-  return { object: "list", data: aliases.map((id) => ({ id, object: "model", created: 0, owned_by: "gateway" })) };
+  return {
+    object: "list",
+    data: aliases.map((id) => ({ id, object: "model", created: 0, owned_by: "gateway" })),
+    gateway_key: { name: gatewayKeyName },
+  };
 }
 
 function cleanResponseHeaders(upstream: Response, streaming: boolean): Headers {
@@ -256,12 +261,19 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
   if (request.method === "GET" && url.pathname.startsWith("/admin/")) {
     return env.ASSETS.fetch(request);
   }
+  if (request.method === "GET" && (url.pathname === "/chat" || url.pathname === "/chat/")) {
+    return env.ASSETS.fetch(new Request(new URL("/chat/index.html", url.origin).toString(), { headers: request.headers }));
+  }
+  if (request.method === "GET" && url.pathname.startsWith("/chat/")) {
+    return env.ASSETS.fetch(request);
+  }
   if (request.method === "GET" && url.pathname === "/") {
     return jsonResponse({
       service: "dual-protocol-llm-gateway",
       openai_base_url: `${url.origin}/openai/v1`,
       anthropic_base_url: `${url.origin}/anthropic`,
       admin_url: `${url.origin}/admin/`,
+      chat_url: `${url.origin}/chat/`,
       endpoints: [
         "POST /openai/v1/chat/completions",
         "POST /openai/v1/responses",
@@ -273,12 +285,16 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
   const route = pathRoute(url.pathname);
   const modelsProtocol = isModelsPath(url.pathname);
   const clientProtocol: ClientProtocol = route?.protocol ?? modelsProtocol ?? "openai";
-  const gatewayKeyId = await requireGatewayKey(request, env);
+  const gatewayKey = await requireGatewayKey(request, env);
   ctx.waitUntil(env.DB.prepare("UPDATE gateway_keys SET last_used_at = ?1 WHERE id = ?2")
-    .bind(Math.floor(Date.now() / 1000), gatewayKeyId).run());
+    .bind(Math.floor(Date.now() / 1000), gatewayKey.id).run());
 
   if (modelsProtocol && request.method === "GET") {
-    return jsonResponse(modelList(await listEnabledModelAliases(env), modelsProtocol));
+    return jsonResponse(modelList(
+      await listEnabledModelAliases(env, gatewayKey.id),
+      modelsProtocol,
+      gatewayKey.name,
+    ));
   }
   if (!route) return errorResponse(clientProtocol, 404, "not_found", "Unknown gateway endpoint.");
   if (request.method !== "POST") return errorResponse(clientProtocol, 405, "method_not_allowed", "Use POST for this endpoint.");
@@ -289,7 +305,7 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
   }
   const rawBody = await request.text();
   const body = requestBody(rawBody);
-  const resolved = await resolveModelFromDb(env, body.model);
+  const resolved = await resolveModelFromDb(env, body.model, gatewayKey.id);
 
   if (route.endpoint === "chat") return handleOpenAIChat(request, body, rawBody, resolved);
   if (route.endpoint === "responses") return handleOpenAIResponses(request, body, rawBody, resolved);

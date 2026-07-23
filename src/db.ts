@@ -12,13 +12,14 @@ interface RuntimeRouteRow {
   api_key_nonce: string;
   key_version: number;
   anthropic_version: string | null;
+  allowed: number;
 }
 
 function credentialContext(providerId: string, protocol: ProviderProtocol, version: number): string {
   return `provider:${providerId}:protocol:${protocol}:key-version:${version}`;
 }
 
-export async function resolveModelFromDb(env: Env, alias: unknown): Promise<ResolvedModel> {
+export async function resolveModelFromDb(env: Env, alias: unknown, gatewayKeyId: string): Promise<ResolvedModel> {
   if (typeof alias !== "string" || !alias) {
     throw new GatewayError(400, "invalid_request", "The model field is required.");
   }
@@ -33,19 +34,27 @@ export async function resolveModelFromDb(env: Env, alias: unknown): Promise<Reso
       pe.api_key_ciphertext,
       pe.api_key_nonce,
       pe.key_version,
-      pe.anthropic_version
+      pe.anthropic_version,
+      CASE WHEN gk.allow_all_models = 1 OR EXISTS (
+        SELECT 1 FROM gateway_key_models gkm
+        WHERE gkm.gateway_key_id = gk.id AND gkm.model_route_id = mr.id
+      ) THEN 1 ELSE 0 END AS allowed
     FROM model_routes mr
     INNER JOIN providers p ON p.id = mr.provider_id
     INNER JOIN provider_endpoints pe
       ON pe.provider_id = p.id AND pe.protocol = mr.native_protocol
+    INNER JOIN gateway_keys gk ON gk.id = ?2
     WHERE mr.alias = ?1
       AND mr.enabled = 1
       AND p.enabled = 1
       AND pe.enabled = 1
     LIMIT 1
-  `).bind(alias).first<RuntimeRouteRow>();
+  `).bind(alias, gatewayKeyId).first<RuntimeRouteRow>();
 
   if (!row) throw new GatewayError(404, "model_not_found", `Unknown or disabled model alias: ${alias}`);
+  if (row.allowed !== 1) {
+    throw new GatewayError(403, "model_not_allowed", `This gateway key is not allowed to use model: ${alias}`);
+  }
   const apiKey = await decryptSecret(
     row.api_key_ciphertext,
     row.api_key_nonce,
@@ -66,16 +75,23 @@ export async function resolveModelFromDb(env: Env, alias: unknown): Promise<Reso
   };
 }
 
-export async function listEnabledModelAliases(env: Env): Promise<string[]> {
+export async function listEnabledModelAliases(env: Env, gatewayKeyId: string): Promise<string[]> {
   const result = await env.DB.prepare(`
     SELECT mr.alias
     FROM model_routes mr
     INNER JOIN providers p ON p.id = mr.provider_id
     INNER JOIN provider_endpoints pe
       ON pe.provider_id = p.id AND pe.protocol = mr.native_protocol
+    INNER JOIN gateway_keys gk ON gk.id = ?1
     WHERE mr.enabled = 1 AND p.enabled = 1 AND pe.enabled = 1
+      AND (
+        gk.allow_all_models = 1 OR EXISTS (
+          SELECT 1 FROM gateway_key_models gkm
+          WHERE gkm.gateway_key_id = gk.id AND gkm.model_route_id = mr.id
+        )
+      )
     ORDER BY mr.alias
-  `).all<{ alias: string }>();
+  `).bind(gatewayKeyId).all<{ alias: string }>();
   return result.results.map((row) => row.alias);
 }
 

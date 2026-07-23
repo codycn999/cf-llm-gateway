@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { handleAdminApi } from "../src/admin";
-import type { Env } from "../src/types";
+import { handleAdminApi, probeAnthropicConnection } from "../src/admin";
+import type { Env, ProviderConfig } from "../src/types";
+import { encryptSecret } from "../src/crypto";
 
 const ROOT_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const PEPPER = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
@@ -9,17 +10,26 @@ afterEach(() => vi.unstubAllGlobals());
 
 class FakeStatement {
   values: unknown[] = [];
-  constructor(readonly sql: string) {}
+  constructor(
+    readonly sql: string,
+    readonly availableModelIds: string[] = [],
+    readonly gatewayKeyRow: Record<string, unknown> | null = null,
+  ) {}
   bind(...values: unknown[]) { this.values = values; return this; }
-  async first() { return null; }
-  async all() { return { results: [] }; }
+  async first() { return this.sql.includes("FROM gateway_keys") ? this.gatewayKeyRow : null; }
+  async all() {
+    if (this.sql.includes("SELECT mr.id")) {
+      return { results: this.availableModelIds.map((id) => ({ id })) };
+    }
+    return { results: [] };
+  }
   async run() { return { success: true, meta: { changes: 1 } }; }
 }
 
-function fakeEnv() {
+function fakeEnv(availableModelIds: string[] = [], gatewayKeyRow: Record<string, unknown> | null = null) {
   const batches: FakeStatement[][] = [];
   const db = {
-    prepare(sql: string) { return new FakeStatement(sql); },
+    prepare(sql: string) { return new FakeStatement(sql, availableModelIds, gatewayKeyRow); },
     async batch(statements: FakeStatement[]) { batches.push(statements); return []; },
   } as unknown as D1Database;
   const env: Env = {
@@ -71,7 +81,7 @@ describe("administrator API", () => {
     }), env)).rejects.toMatchObject({ status: 400, code: "invalid_base_url" });
   });
 
-  it("returns a gateway key once while storing only its HMAC", async () => {
+  it("returns a gateway key while never storing its plaintext", async () => {
     const { env, batches } = fakeEnv();
     const response = await handleAdminApi(adminRequest("/admin/api/gateway-keys", { name: "Hong Kong users" }), env);
     const payload = await response.json() as { secret: string };
@@ -79,6 +89,39 @@ describe("administrator API", () => {
     const storedValues = batches[0]!.flatMap((statement) => statement.values).map(String);
     expect(storedValues).not.toContain(payload.secret);
     expect(storedValues.some((value) => value.length > 35 && !value.startsWith("sk-gw-"))).toBe(true);
+  });
+
+  it("stores selected model permissions for a scoped gateway key", async () => {
+    const { env, batches } = fakeEnv(["model-a", "model-b"]);
+    const response = await handleAdminApi(adminRequest("/admin/api/gateway-keys", {
+      name: "Scoped client",
+      allowAllModels: false,
+      modelIds: ["model-a", "model-b"],
+    }), env);
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({
+      allowAllModels: false,
+      modelIds: ["model-a", "model-b"],
+    });
+    const permissionStatements = batches[0]!.filter((statement) => statement.sql.includes("gateway_key_models"));
+    expect(permissionStatements).toHaveLength(2);
+    expect(permissionStatements.map((statement) => statement.values[1])).toEqual(["model-a", "model-b"]);
+  });
+
+  it("reveals an encrypted gateway key only through the administrator API", async () => {
+    const keyId = "key_recoverable";
+    const secret = "sk-gw-recoverable-secret";
+    const encrypted = await encryptSecret(secret, ROOT_KEY, `gateway-key:${keyId}:key-version:1`);
+    const { env } = fakeEnv([], {
+      id: keyId,
+      name: "Recoverable client",
+      secret_ciphertext: encrypted.ciphertext,
+      secret_nonce: encrypted.nonce,
+      secret_key_version: encrypted.keyVersion,
+    });
+    const response = await handleAdminApi(adminRequest(`/admin/api/gateway-keys/${keyId}/reveal`, {}), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ id: keyId, name: "Recoverable client", secret });
   });
 
   it("fetches a selectable model catalog with unsaved endpoint credentials", async () => {
@@ -97,5 +140,81 @@ describe("administrator API", () => {
     }), env);
     expect(result.status).toBe(200);
     expect(await result.json()).toMatchObject({ ok: true, models: ["gpt-a", "gpt-z"] });
+  });
+
+  it("falls back to the OpenAI catalog when an Anthropic-compatible endpoint has no models API", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      if (url === "https://api.example/anthropic/v1/models") {
+        expect(headers.get("x-api-key")).toBe("temporary-key");
+        expect(headers.get("anthropic-version")).toBe("2023-06-01");
+        return new Response(null, { status: 404 });
+      }
+      expect(url).toBe("https://api.example/models");
+      expect(headers.get("authorization")).toBe("Bearer temporary-key");
+      return new Response(JSON.stringify({ data: [{ id: "model-pro" }, { id: "model-flash" }] }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { env } = fakeEnv();
+    const result = await handleAdminApi(adminRequest("/admin/api/provider-models", {
+      protocol: "anthropic",
+      baseUrl: "https://api.example/anthropic",
+      apiKey: "temporary-key",
+      anthropicVersion: "2023-06-01",
+      fallbackEndpoint: {
+        protocol: "openai",
+        baseUrl: "https://api.example",
+        apiKey: "temporary-key",
+      },
+    }), env);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({
+      ok: true,
+      models: ["model-flash", "model-pro"],
+      catalogProtocol: "openai",
+      fallbackUsed: true,
+    });
+  });
+
+  it("tests an Anthropic connection through validation without invoking a model", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe("https://api.example/anthropic/v1/messages");
+      expect(init?.method).toBe("POST");
+      expect(init?.body).toBe("{}");
+      expect(new Headers(init?.headers).get("x-api-key")).toBe("temporary-key");
+      return new Response(JSON.stringify({
+        type: "error",
+        error: { type: "invalid_request_error", message: "model: Field required" },
+      }), { status: 400 });
+    }));
+    const provider: ProviderConfig = {
+      id: "test",
+      protocol: "anthropic",
+      baseUrl: "https://api.example/anthropic",
+      apiKey: "temporary-key",
+      anthropicVersion: "2023-06-01",
+      models: [],
+    };
+    const result = await probeAnthropicConnection(provider);
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({ ok: true, status: 400, models: [] });
+  });
+
+  it("does not accept an Anthropic authentication error as a successful connection", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      error: { type: "authentication_error", message: "Invalid API key" },
+    }), { status: 401 })));
+    const provider: ProviderConfig = {
+      id: "test",
+      protocol: "anthropic",
+      baseUrl: "https://api.example/anthropic",
+      apiKey: "bad-key",
+      models: [],
+    };
+    const result = await probeAnthropicConnection(provider);
+    expect(result.status).toBe(422);
+    expect(await result.json()).toMatchObject({ ok: false, status: 401 });
   });
 });

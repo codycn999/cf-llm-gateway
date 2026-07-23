@@ -17,11 +17,11 @@ D1
     ├─ 供应商与 OpenAI/Anthropic 端点
     ├─ AES-GCM 加密后的上游 API Key
     ├─ 模型别名与路由
-    ├─ 只保存 HMAC 的用户调用 Key
+    ├─ Gateway Key 的 HMAC 摘要、AES-GCM 密文与模型权限
     └─ 管理操作审计记录
 ```
 
-供应商 Key 必须可在转发时恢复，因此使用 AES-256-GCM 加密；用户 Gateway Key 不需要恢复，数据库只保存 HMAC-SHA256，明文只在创建时显示一次。
+供应商 Key 使用 AES-256-GCM 加密保存。Gateway Key 同时保存 HMAC-SHA256 摘要和 AES-256-GCM 密文：日常请求只比较不可逆摘要，管理员点击“复制”时才临时解密密文，并记录审计事件。
 
 ## 支持的接口
 
@@ -29,6 +29,7 @@ D1
 OpenAI Base URL:    https://你的域名/openai/v1
 Anthropic Base URL: https://你的域名/anthropic
 管理后台:           https://你的域名/admin/
+模型测试页:         https://你的域名/chat/
 ```
 
 | 客户端协议 | OpenAI 上游 | Anthropic 上游 |
@@ -41,26 +42,102 @@ Chat Completions ↔ Messages 支持文本、URL/Base64 图片、函数工具调
 
 ## 首次初始化
 
-需要 Node.js 20+ 和 Cloudflare 账户：
+需要 Node.js 20+、pnpm 和已启用 Workers/D1 的 Cloudflare 账户：
 
 ```bash
-npm install
-npx wrangler login
-npm run configure
+git clone https://github.com/codycn999/cf-llm-gateway.git
+cd cf-llm-gateway
+corepack enable
+pnpm install --frozen-lockfile
+pnpm exec wrangler login
+pnpm configure
 ```
 
 初始化向导会：
 
 1. 创建或连接 D1 数据库
 2. 把真实 `database_id` 写入 `wrangler.jsonc`
-3. 生成并设置加密根密钥、Token Pepper 和管理员令牌
+3. 生成并设置 `CONFIG_ENCRYPTION_KEY`、`TOKEN_PEPPER` 和 `ADMIN_TOKEN`
 4. 执行 D1 migration
 5. 首次部署 Worker
 6. 输出管理后台地址和一次性管理员令牌
 
-`npm run configure` 是首次部署向导，不要在已有生产数据库上重复执行。重新生成 `CONFIG_ENCRYPTION_KEY` 会使已有供应商密文无法解密，重新生成 `TOKEN_PEPPER` 会使已有 Gateway Key 失效。
+`pnpm configure` 是全新实例的首次部署向导，不要在已有生产数据库上重复执行。重新生成 `CONFIG_ENCRYPTION_KEY` 会使已有供应商 Key 和 Gateway Key 密文无法解密；重新生成 `TOKEN_PEPPER` 会使已有 Gateway Key 无法通过鉴权。
 
 初始化完成后，把更新后的 `wrangler.jsonc` 提交到 GitHub。D1 database ID 不是秘密，可以进入仓库；任何根密钥和供应商 Key 都不可以进入 Git。
+
+## 可复现部署与项目分享
+
+### 全新 Cloudflare 账户
+
+分享或 Fork 仓库后，接收者只需要执行“首次初始化”中的命令。向导会创建属于接收者账户的 D1 数据库、覆盖 `wrangler.jsonc` 中账户相关的 `database_id`、生成独立 Secrets、应用全部 migrations 并首次发布。仓库中现有的 D1 ID 只属于原部署账户，其他账户不能直接使用。
+
+安装完成后按以下顺序检查：
+
+```bash
+pnpm exec wrangler whoami
+pnpm exec wrangler secret list
+pnpm exec wrangler d1 migrations list DB --remote
+pnpm test
+pnpm typecheck
+pnpm exec wrangler deploy --dry-run
+```
+
+正常结果应包括：Wrangler 已登录目标账户；Secret 列表包含 `CONFIG_ENCRYPTION_KEY`、`TOKEN_PEPPER`、`ADMIN_TOKEN`；D1 显示没有待执行 migration；测试、类型检查和部署干运行均成功。
+
+### 已有实例继续部署
+
+如果只是换电脑或重新克隆同一个 Cloudflare 实例：
+
+1. 保留仓库中的 `wrangler.jsonc` 和原 D1 `database_id`。
+2. 使用 `pnpm exec wrangler login` 登录原 Cloudflare 账户。
+3. 不要运行 `pnpm configure`，也不要重新生成任何根密钥。
+4. 执行 `pnpm install --frozen-lockfile`、`pnpm run db:migrate`、`pnpm deploy`。
+
+Cloudflare Worker Secrets 保存在 Cloudflare 账户中，不会随 Git clone 下载，也不会在控制台中重新显示明文。在同一 Worker 上继续部署时它们会保留；如果要跨账户迁移现有 D1 数据，必须事先在外部密码管理器中保存原始 `CONFIG_ENCRYPTION_KEY` 和 `TOKEN_PEPPER`，否则加密数据无法无损恢复。不要把这些值写入 README、GitHub Actions 日志或仓库文件。
+
+### 当前参考部署配置
+
+| 项目 | 当前值 | 新部署是否需要修改 |
+|---|---|---|
+| Worker 名称 | `dual-protocol-llm-gateway` | 名称冲突时修改 |
+| Worker 入口 | `src/index.ts` | 否 |
+| 静态资源目录 | `public`，Worker 优先路由 | 否 |
+| D1 binding | `DB` | 否 |
+| D1 名称 | `dual-protocol-llm-gateway` | 可修改 |
+| D1 database ID | 位于 `wrangler.jsonc` | 每个新账户必须重新生成 |
+| Migrations | `migrations/0001` 至 `0003` | 否，必须全部应用 |
+| Compatibility date | `2026-07-20` | 一般不修改 |
+| Placement | `aws:ap-southeast-1` | 可按上游位置调整 |
+| 当前 workers.dev 地址 | `https://dual-protocol-llm-gateway.codycn999.workers.dev` | 每个账户不同 |
+
+### 运行时变量和 Secrets
+
+| 名称 | 类型 | 必需 | 作用 |
+|---|---|---:|---|
+| `CONFIG_ENCRYPTION_KEY` | Secret | 是 | Base64URL 32 字节根密钥，加密供应商 Key 和可恢复 Gateway Key |
+| `TOKEN_PEPPER` | Secret | 是 | Gateway Key HMAC-SHA256 根密钥 |
+| `ADMIN_TOKEN` | Secret | 建议 | 未启用 Cloudflare Access 时的管理后台备用令牌 |
+| `ADMIN_EMAILS` | Variable/Secret | 可选 | Cloudflare Access 管理员邮箱允许列表，逗号分隔 |
+| `CF_ACCESS_TEAM_DOMAIN` | Variable/Secret | 可选 | Cloudflare Access 团队域名 |
+| `CF_ACCESS_AUD` | Variable/Secret | 可选 | Cloudflare Access 应用 Audience Tag |
+
+### Git 版本发布清单
+
+项目使用 Git 维护，默认发布分支为 `main`。本地改动只有在 commit 并 push 后才会进入可分享的版本历史和 GitHub 自动部署流程：
+
+```bash
+pnpm test
+pnpm typecheck
+pnpm exec wrangler deploy --dry-run
+git status
+git add -A
+git diff --cached
+git commit -m "描述本次改动"
+git push origin main
+```
+
+执行 commit 前必须检查 `git diff --cached`，确认没有 `.dev.vars`、`.env`、API Key、管理员令牌、根密钥、数据库导出或日志文件。仓库的 `.gitignore` 已排除常见本地密钥文件、Wrangler 状态目录、依赖和构建产物。
 
 ## 管理后台
 
@@ -76,11 +153,15 @@ https://你的域名/admin/
 - 每个供应商分别配置 OpenAI、Anthropic 两个 Base URL 和 Key
 - 供应商 Key 仅显示末四位，编辑留空表示保持不变
 - 添加公开模型别名与真实上游模型
-- 测试 `/models` 连通性并发现模型
-- 创建、查看和撤销用户调用 Key
+- 测试端点连通性并发现模型；Anthropic 连接测试使用不触发推理的参数校验请求，兼容端点未提供模型目录时可回退到同一供应商的 OpenAI 端点
+- 创建、复制、分配模型权限和撤销用户调用 Key
 - 查看最近 50 条管理操作
 
 供应商停用和 Gateway Key 撤销会立即写入 D1，不需要重新部署。
+
+## 模型测试页
+
+访问 `https://你的域名/chat/`，输入或选择管理后台创建的 Gateway Key，即可加载该 Key 有权使用的模型并进行多轮对话测试。页面支持 System Prompt、可选 Temperature、最大输出 Token、SSE 流式显示、停止生成与清空上下文。Temperature 默认不发送，以兼容弃用该参数的推理模型。Gateway Key 仅在当前浏览器标签页的 `sessionStorage` 中缓存；上游供应商 Key 不会发送到浏览器。
 
 ### 推荐使用 Cloudflare Access
 
@@ -100,8 +181,8 @@ CF_ACCESS_AUD           Access 应用的 Audience Tag
 
 ```text
 Production branch: main
-Build command:     留空
-Deploy command:    npx wrangler deploy
+Build command:     pnpm install --frozen-lockfile
+Deploy command:    pnpm exec wrangler deploy
 Root directory:    仓库根目录时留空
 ```
 
@@ -118,13 +199,13 @@ GitHub 更新只部署代码和管理前端，不会覆盖 D1 中的供应商配
 查看迁移：
 
 ```bash
-npx wrangler d1 migrations list DB --remote
+pnpm exec wrangler d1 migrations list DB --remote
 ```
 
 应用迁移：
 
 ```bash
-npm run db:migrate
+pnpm run db:migrate
 ```
 
 不要通过 SQL 直接写入供应商 Key；只有管理 API 会执行正确的 AES-GCM 加密和关联数据绑定。
@@ -171,7 +252,7 @@ print(result.content[0].text)
 - 管理 API 只接受 Cloudflare Access 允许邮箱或 `ADMIN_TOKEN`。
 - Base URL 必须是公开 HTTPS 地址，禁止凭据、查询参数、fragment、localhost 和常见内网地址。
 - 供应商 Key 使用随机 nonce 的 AES-256-GCM，并绑定供应商 ID、协议和密钥版本作为关联数据。
-- Gateway Key 使用 HMAC-SHA256 存储，无法从数据库恢复。
+- Gateway Key 使用 HMAC-SHA256 摘要鉴权，并使用随机 nonce 的 AES-256-GCM 加密供管理员复制；复制操作需要管理员认证并写入审计记录。
 - 管理 API 不返回供应商 Key 密文或完整明文。
 - 日志和审计记录不保存 prompt、模型响应或任何 API Key。
 - 生产环境仍建议启用 Cloudflare WAF 和 Rate Limiting。
@@ -179,10 +260,10 @@ print(result.content[0].text)
 ## 本地验证
 
 ```bash
-npm install
-npm run typecheck
-npm test
-npx wrangler deploy --dry-run
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm test
+pnpm exec wrangler deploy --dry-run
 ```
 
 本地开发需要创建本地 D1 与 `.dev.vars`。`.dev.vars` 已被 `.gitignore` 排除，任何真实 Key 都不得提交。

@@ -32,17 +32,21 @@ async function envWith(provider: Record<string, unknown>): Promise<Env> {
     api_key_nonce: encrypted.nonce,
     key_version: 1,
     anthropic_version: "2023-06-01",
+    allowed: provider.allowed === false ? 0 : 1,
   };
   const db = {
     prepare(sql: string) {
       return {
         bind() { return this; },
         async first() {
-          if (sql.includes("FROM gateway_keys")) return { id: "key_test" };
+          if (sql.includes("FROM gateway_keys")) return { id: "key_test", name: "Test client" };
           if (sql.includes("FROM model_routes")) return routeRow;
           return null;
         },
-        async all() { return { results: [] }; },
+        async all() {
+          if (sql.includes("SELECT mr.alias")) return { results: [{ alias: routeRow.alias }] };
+          return { results: [] };
+        },
         async run() { return { success: true, meta: { changes: 1 } }; },
       };
     },
@@ -56,6 +60,25 @@ async function envWith(provider: Record<string, unknown>): Promise<Env> {
 }
 
 describe("worker routing", () => {
+  it("serves the chat playground without requiring a gateway key", async () => {
+    const env = await envWith({
+      id: "openai",
+      protocol: "openai",
+      baseUrl: "https://api.openai.example/v1",
+      apiKey: "upstream-secret",
+      models: [{ alias: "gpt", upstream: "gpt" }],
+    });
+    const assetFetch = vi.fn(async (_request: Request) => new Response("chat playground"));
+    env.ASSETS = { fetch: assetFetch } as unknown as Fetcher;
+
+    const response = await worker.fetch(new Request("https://gateway.example/chat"), env, context());
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("chat playground");
+    expect(assetFetch).toHaveBeenCalledOnce();
+    expect(assetFetch.mock.calls[0]![0].url).toBe("https://gateway.example/chat/index.html");
+  });
+
   it("converts an OpenAI Chat request to an Anthropic upstream", async () => {
     let capturedUrl = "";
     let capturedBody: Record<string, unknown> = {};
@@ -96,6 +119,23 @@ describe("worker routing", () => {
     });
   });
 
+  it("returns the authenticated gateway key name with its model catalog", async () => {
+    const response = await worker.fetch(new Request("https://gateway.example/v1/models", {
+      headers: { authorization: "Bearer sk-gw-test" },
+    }), await envWith({
+      id: "openai",
+      protocol: "openai",
+      baseUrl: "https://api.openai.example/v1",
+      apiKey: "upstream-secret",
+      models: [{ alias: "gpt", upstream: "gpt" }],
+    }), context());
+
+    expect(await response.json()).toMatchObject({
+      data: [{ id: "gpt" }],
+      gateway_key: { name: "Test client" },
+    });
+  });
+
   it("preserves a native OpenAI response body", async () => {
     const raw = '{"id":"native","object":"chat.completion","vendor_extension":{"kept":true}}';
     vi.stubGlobal("fetch", async () => new Response(raw, { headers: { "content-type": "application/json" } }));
@@ -130,6 +170,28 @@ describe("worker routing", () => {
       models: [{ alias: "gpt", upstream: "gpt" }],
     }), context());
     expect(response.status).toBe(401);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("rejects a model that is outside the gateway key scope", async () => {
+    const upstream = vi.fn();
+    vi.stubGlobal("fetch", upstream);
+    const request = new Request("https://gateway.example/v1/chat/completions", {
+      method: "POST",
+      headers: { authorization: "Bearer sk-gw-test", "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt", messages: [{ role: "user", content: "hello" }] }),
+    });
+    const response = await worker.fetch(request, await envWith({
+      id: "openai",
+      protocol: "openai",
+      baseUrl: "https://api.openai.example/v1",
+      apiKey: "upstream-secret",
+      models: [{ alias: "gpt", upstream: "gpt" }],
+      allowed: false,
+    }), context());
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: { code: "model_not_allowed" } });
     expect(upstream).not.toHaveBeenCalled();
   });
 

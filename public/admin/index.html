@@ -22,6 +22,7 @@
         </span>
       </a>
       <div class="topbar-actions">
+        <a class="button secondary small" href="/chat/">模型测试</a>
         <span class="status-dot"><i></i><span id="connectionLabel">正在连接</span></span>
         <button class="button ghost" id="logoutButton" type="button" hidden>退出</button>
       </div>
@@ -83,7 +84,7 @@
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>名称</th><th>Key</th><th>状态</th><th>最后使用</th><th>创建时间</th><th></th></tr></thead>
+            <thead><tr><th>名称</th><th>Key</th><th>模型权限</th><th>状态</th><th>最后使用</th><th>创建时间</th><th></th></tr></thead>
             <tbody id="keysBody"></tbody>
           </table>
         </div>
@@ -183,8 +184,40 @@
       </div>
       <label><span>Key 名称</span><input id="keyName" maxlength="120" required placeholder="例如：香港测试组"></label>
       <label><span>过期时间（可选）</span><input id="keyExpiry" type="datetime-local"></label>
+      <fieldset class="scope-fieldset">
+        <legend>可用模型</legend>
+        <div class="scope-options">
+          <label><input type="radio" name="keyScope" value="all" checked><span><b>全部模型</b><small>自动包含之后新增的模型</small></span></label>
+          <label><input type="radio" name="keyScope" value="selected"><span><b>指定模型</b><small>只允许勾选的模型</small></span></label>
+        </div>
+        <div class="model-permission-list" id="keyModelPermissions" hidden></div>
+      </fieldset>
       <p class="form-error" id="keyError" role="alert"></p>
       <button class="button primary full" type="submit">生成 Key</button>
+    </form>
+  </dialog>
+
+  <dialog id="keyScopeDialog" class="modal compact" aria-labelledby="keyScopeDialogTitle">
+    <form method="dialog" id="keyScopeForm">
+      <div class="modal-header">
+        <div><p class="eyebrow">MODEL ACCESS</p><h2 id="keyScopeDialogTitle">调整模型权限</h2></div>
+        <button class="icon-button" data-close-dialog="keyScopeDialog" type="button" aria-label="关闭">×</button>
+      </div>
+      <input id="scopeKeyId" type="hidden">
+      <p class="modal-copy" id="scopeKeyName"></p>
+      <fieldset class="scope-fieldset">
+        <legend>可用模型</legend>
+        <div class="scope-options">
+          <label><input type="radio" name="editKeyScope" value="all"><span><b>全部模型</b><small>自动包含之后新增的模型</small></span></label>
+          <label><input type="radio" name="editKeyScope" value="selected"><span><b>指定模型</b><small>只允许勾选的模型</small></span></label>
+        </div>
+        <div class="model-permission-list" id="editKeyModelPermissions"></div>
+      </fieldset>
+      <p class="form-error" id="keyScopeError" role="alert"></p>
+      <div class="modal-actions">
+        <button class="button ghost" data-close-dialog="keyScopeDialog" type="button">取消</button>
+        <button class="button primary" type="submit">保存权限</button>
+      </div>
     </form>
   </dialog>
 
@@ -195,7 +228,10 @@
       <h2 id="secretDialogTitle">立即保存这枚 Key</h2>
       <p>关闭后无法再次查看完整内容，只能撤销并重新生成。</p>
       <div class="secret-box"><code id="createdSecret"></code><button id="copySecretButton" type="button">复制</button></div>
-      <button class="button primary full" data-close-dialog="secretDialog" type="button">我已安全保存</button>
+      <div class="secret-actions">
+        <button class="button ghost" data-close-dialog="secretDialog" type="button">我已安全保存</button>
+        <button class="button primary" id="testCreatedKeyButton" type="button">前往模型测试</button>
+      </div>
     </div>
   </dialog>
 

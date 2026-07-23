@@ -98,6 +98,10 @@ function id(prefix: string): string {
   return `${prefix}_${crypto.randomUUID()}`;
 }
 
+function gatewayKeyCredentialContext(keyId: string, version: number): string {
+  return `gateway-key:${keyId}:key-version:${version}`;
+}
+
 function privateIpv4(hostname: string): boolean {
   const parts = hostname.split(".").map(Number);
   if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
@@ -296,6 +300,9 @@ async function updateProvider(
   const existingEndpoints = await env.DB.prepare(
     "SELECT * FROM provider_endpoints WHERE provider_id = ?1",
   ).bind(providerId).all<EndpointRow>();
+  const existingModels = await env.DB.prepare(
+    "SELECT * FROM model_routes WHERE provider_id = ?1",
+  ).bind(providerId).all<ModelRow>();
   const timestamp = now();
   const preparedEndpoints: Array<{ input: EndpointInput; encrypted: Awaited<ReturnType<typeof encryptSecret>> }> = [];
   for (const endpoint of input.endpoints) {
@@ -317,7 +324,6 @@ async function updateProvider(
   const statements: D1PreparedStatement[] = [
     env.DB.prepare("UPDATE providers SET name = ?1, enabled = ?2, updated_at = ?3 WHERE id = ?4")
       .bind(input.name, input.enabled ? 1 : 0, timestamp, providerId),
-    env.DB.prepare("DELETE FROM model_routes WHERE provider_id = ?1").bind(providerId),
     env.DB.prepare("DELETE FROM provider_endpoints WHERE provider_id = ?1").bind(providerId),
   ];
   for (const item of preparedEndpoints) {
@@ -332,12 +338,26 @@ async function updateProvider(
       item.input.anthropicVersion ?? null, item.input.enabled ? 1 : 0,
     ));
   }
+  for (const existing of existingModels.results) {
+    if (!input.models.some((model) => model.alias === existing.alias)) {
+      statements.push(env.DB.prepare("DELETE FROM model_routes WHERE id = ?1").bind(existing.id));
+    }
+  }
   for (const model of input.models) {
-    statements.push(env.DB.prepare(`
-      INSERT INTO model_routes (
-        id, alias, provider_id, upstream_model, native_protocol, enabled, created_at, updated_at
-      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
-    `).bind(id("model"), model.alias, providerId, model.upstream, model.nativeProtocol, model.enabled ? 1 : 0, timestamp));
+    const existing = existingModels.results.find((candidate) => candidate.alias === model.alias);
+    if (existing) {
+      statements.push(env.DB.prepare(`
+        UPDATE model_routes
+        SET upstream_model = ?1, native_protocol = ?2, enabled = ?3, updated_at = ?4
+        WHERE id = ?5
+      `).bind(model.upstream, model.nativeProtocol, model.enabled ? 1 : 0, timestamp, existing.id));
+    } else {
+      statements.push(env.DB.prepare(`
+        INSERT INTO model_routes (
+          id, alias, provider_id, upstream_model, native_protocol, enabled, created_at, updated_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+      `).bind(id("model"), model.alias, providerId, model.upstream, model.nativeProtocol, model.enabled ? 1 : 0, timestamp));
+    }
   }
   statements.push(env.DB.prepare(`
     INSERT INTO audit_events (id, actor, action, target_type, target_id, details, created_at)
@@ -369,7 +389,58 @@ async function testEndpoint(env: Env, providerId: string, protocol: ProviderProt
     models: [{ alias: "test", upstream: "test" }],
     anthropicVersion: endpoint.anthropic_version ?? "2023-06-01",
   };
-  return modelCatalog(provider);
+  return protocol === "anthropic" ? probeAnthropicConnection(provider) : modelCatalog(provider);
+}
+
+export async function probeAnthropicConnection(provider: ProviderConfig): Promise<Response> {
+  const started = Date.now();
+  let upstream: Response;
+  try {
+    upstream = await fetch(upstreamUrl(provider, "/messages"), {
+      method: "POST",
+      headers: upstreamHeaders(provider),
+      body: "{}",
+      redirect: "manual",
+    });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new GatewayError(
+      502,
+      "upstream_connection_error",
+      `Unable to reach the upstream Anthropic endpoint: ${detail.slice(0, 200)}`,
+    );
+  }
+
+  const text = await upstream.text();
+  let upstreamMessage = "";
+  let errorType = "";
+  try {
+    const parsed = record(JSON.parse(text));
+    const nested = record(parsed.error);
+    upstreamMessage = String(nested.message ?? parsed.message ?? "");
+    errorType = String(nested.type ?? nested.code ?? parsed.type ?? "");
+  } catch { upstreamMessage = text.slice(0, 300); }
+
+  const authenticationFailure = upstream.status === 401 || upstream.status === 403 ||
+    /auth|api[_ -]?key|unauthori[sz]ed|forbidden/i.test(`${errorType} ${upstreamMessage}`);
+  // The intentionally empty body must fail validation before inference. A 400
+  // therefore proves that the Messages route is reachable without spending tokens.
+  const connected = upstream.ok || (upstream.status === 400 && !authenticationFailure);
+  if (upstream.status >= 300 && upstream.status < 400) {
+    const location = upstream.headers.get("location");
+    upstreamMessage = location
+      ? `Upstream redirected the Anthropic endpoint to ${location}`
+      : "Upstream redirected the Anthropic endpoint without a Location header.";
+  }
+  return response({
+    ok: connected,
+    status: upstream.status,
+    latencyMs: Date.now() - started,
+    models: [],
+    message: connected
+      ? "Anthropic endpoint is reachable and credentials were accepted."
+      : (upstreamMessage || "Upstream rejected the request."),
+  }, connected ? 200 : 422);
 }
 
 async function previewModelCatalog(env: Env, value: JsonObject): Promise<Response> {
@@ -406,18 +477,57 @@ async function previewModelCatalog(env: Env, value: JsonObject): Promise<Respons
       ? value.anthropicVersion.trim()
       : stored?.anthropic_version ?? "2023-06-01")
     : undefined;
-  return modelCatalog({
+  const provider: ProviderConfig = {
     id: providerId || "preview",
     protocol,
     baseUrl,
     apiKey,
     models: [{ alias: "preview", upstream: "preview" }],
     anthropicVersion,
-  });
+  };
+
+  let fallbackProvider: ProviderConfig | undefined;
+  const fallbackValue = record(value.fallbackEndpoint);
+  if (protocol === "anthropic" && fallbackValue.protocol === "openai") {
+    const fallbackStored = providerId
+      ? await env.DB.prepare(`
+          SELECT * FROM provider_endpoints WHERE provider_id = ?1 AND protocol = 'openai' LIMIT 1
+        `).bind(providerId).first<EndpointRow>()
+      : null;
+    const fallbackBaseUrl = fallbackValue.baseUrl === undefined && fallbackStored
+      ? fallbackStored.base_url
+      : validateBaseUrl(fallbackValue.baseUrl);
+    let fallbackApiKey = typeof fallbackValue.apiKey === "string" ? fallbackValue.apiKey.trim() : "";
+    if (!fallbackApiKey && fallbackStored) {
+      fallbackApiKey = await decryptSecret(
+        fallbackStored.api_key_ciphertext,
+        fallbackStored.api_key_nonce,
+        env.CONFIG_ENCRYPTION_KEY,
+        credentialContext(fallbackStored.provider_id, "openai", fallbackStored.key_version),
+      );
+    }
+    if (!fallbackApiKey || fallbackApiKey.length > 2048 || /[\r\n]/.test(fallbackApiKey)) {
+      throw new GatewayError(400, "invalid_request", "OpenAI fallback endpoint API Key is invalid.");
+    }
+    fallbackProvider = {
+      id: providerId || "preview-fallback",
+      protocol: "openai",
+      baseUrl: fallbackBaseUrl,
+      apiKey: fallbackApiKey,
+      models: [{ alias: "preview", upstream: "preview" }],
+    };
+  }
+  return modelCatalog(provider, fallbackProvider);
 }
 
-async function modelCatalog(provider: ProviderConfig): Promise<Response> {
-  const started = Date.now();
+interface CatalogResult {
+  ok: boolean;
+  status: number;
+  models: string[];
+  message: string;
+}
+
+async function fetchModelCatalog(provider: ProviderConfig): Promise<CatalogResult> {
   let upstream: Response;
   try {
     upstream = await fetch(upstreamUrl(provider, "/models"), {
@@ -452,37 +562,104 @@ async function modelCatalog(provider: ProviderConfig): Promise<Response> {
       ? `Upstream redirected the models endpoint to ${location}`
       : "Upstream redirected the models endpoint without a Location header.";
   }
-  return response({
+  return {
     ok: upstream.ok,
     status: upstream.status,
-    latencyMs: Date.now() - started,
     models,
     message: upstream.ok ? "Connection successful." : (upstreamMessage || "Upstream rejected the request."),
-  }, upstream.ok ? 200 : 422);
+  };
+}
+
+async function modelCatalog(provider: ProviderConfig, fallbackProvider?: ProviderConfig): Promise<Response> {
+  const started = Date.now();
+  let catalog = await fetchModelCatalog(provider);
+  let fallbackUsed = false;
+  if (!catalog.ok && fallbackProvider && [404, 405, 501].includes(catalog.status)) {
+    const fallbackCatalog = await fetchModelCatalog(fallbackProvider);
+    fallbackUsed = fallbackCatalog.ok;
+    catalog = fallbackCatalog.ok
+      ? fallbackCatalog
+      : {
+          ...fallbackCatalog,
+          message: `Anthropic models endpoint is unavailable; OpenAI fallback failed: ${fallbackCatalog.message}`,
+        };
+  }
+  return response({
+    ok: catalog.ok,
+    status: catalog.status,
+    latencyMs: Date.now() - started,
+    models: catalog.models,
+    message: catalog.message,
+    catalogProtocol: fallbackUsed ? fallbackProvider?.protocol : provider.protocol,
+    fallbackUsed,
+  }, catalog.ok ? 200 : 422);
 }
 
 async function gatewayKeys(env: Env): Promise<Response> {
-  const result = await env.DB.prepare(`
-    SELECT id, name, key_prefix, key_hint, enabled, expires_at, last_used_at, created_at
+  const [keysResult, permissionsResult] = await Promise.all([
+    env.DB.prepare(`
+    SELECT id, name, key_prefix, key_hint, secret_ciphertext, enabled, allow_all_models, expires_at, last_used_at, created_at
     FROM gateway_keys ORDER BY created_at DESC
   `).all<{
     id: string; name: string; key_prefix: string; key_hint: string; enabled: number;
+    allow_all_models: number;
+    secret_ciphertext: string | null;
     expires_at: number | null; last_used_at: number | null; created_at: number;
-  }>();
-  return response({ keys: result.results.map((key) => ({
+    }>(),
+    env.DB.prepare(`
+      SELECT gateway_key_id, model_route_id
+      FROM gateway_key_models
+      ORDER BY model_route_id
+    `).all<{ gateway_key_id: string; model_route_id: string }>(),
+  ]);
+  return response({ keys: keysResult.results.map((key) => ({
     id: key.id,
     name: key.name,
     prefix: key.key_prefix,
     hint: key.key_hint,
     enabled: key.enabled === 1,
+    recoverable: Boolean(key.secret_ciphertext),
+    allowAllModels: key.allow_all_models === 1,
+    modelIds: permissionsResult.results
+      .filter((permission) => permission.gateway_key_id === key.id)
+      .map((permission) => permission.model_route_id),
     expiresAt: key.expires_at,
     lastUsedAt: key.last_used_at,
     createdAt: key.created_at,
   })) });
 }
 
+async function validateModelScope(
+  env: Env,
+  raw: JsonObject,
+): Promise<{ allowAllModels: boolean; modelIds: string[] }> {
+  const allowAllModels = raw.allowAllModels !== false;
+  if (allowAllModels) return { allowAllModels: true, modelIds: [] };
+  if (!Array.isArray(raw.modelIds) || raw.modelIds.length < 1 || raw.modelIds.length > 200) {
+    throw new GatewayError(400, "invalid_model_scope", "Select at least one and at most 200 models for this key.");
+  }
+  const modelIds = [...new Set(raw.modelIds.map((value) => String(value).trim()).filter(Boolean))];
+  if (modelIds.length !== raw.modelIds.length) {
+    throw new GatewayError(400, "invalid_model_scope", "Model selections must be unique, non-empty model IDs.");
+  }
+  const available = await env.DB.prepare(`
+    SELECT mr.id
+    FROM model_routes mr
+    INNER JOIN providers p ON p.id = mr.provider_id
+    INNER JOIN provider_endpoints pe
+      ON pe.provider_id = p.id AND pe.protocol = mr.native_protocol
+    WHERE mr.enabled = 1 AND p.enabled = 1 AND pe.enabled = 1
+  `).all<{ id: string }>();
+  const availableIds = new Set(available.results.map((model) => model.id));
+  if (modelIds.some((modelId) => !availableIds.has(modelId))) {
+    throw new GatewayError(400, "invalid_model_scope", "One or more selected models are unavailable.");
+  }
+  return { allowAllModels: false, modelIds };
+}
+
 async function createGatewayKey(env: Env, identity: AdminIdentity, raw: JsonObject): Promise<Response> {
   const name = stringField(raw.name, "Key name", 120);
+  const scope = await validateModelScope(env, raw);
   let expiresAt: number | null = null;
   if (raw.expiresAt !== undefined && raw.expiresAt !== null && raw.expiresAt !== "") {
     expiresAt = typeof raw.expiresAt === "number" ? raw.expiresAt : Math.floor(new Date(String(raw.expiresAt)).getTime() / 1000);
@@ -493,19 +670,110 @@ async function createGatewayKey(env: Env, identity: AdminIdentity, raw: JsonObje
   const secret = randomSecret("sk-gw-");
   const hash = await hashGatewayToken(secret, env.TOKEN_PEPPER);
   const keyId = id("key");
+  const encrypted = await encryptSecret(
+    secret,
+    env.CONFIG_ENCRYPTION_KEY,
+    gatewayKeyCredentialContext(keyId, 1),
+  );
   const timestamp = now();
-  await env.DB.batch([
+  const statements: D1PreparedStatement[] = [
     env.DB.prepare(`
       INSERT INTO gateway_keys (
-        id, name, key_prefix, key_hint, key_hash, enabled, expires_at, last_used_at, created_at
-      ) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, NULL, ?7)
-    `).bind(keyId, name, secret.slice(0, 13), `••••${secret.slice(-4)}`, hash, expiresAt, timestamp),
+        id, name, key_prefix, key_hint, key_hash, secret_ciphertext, secret_nonce, secret_key_version,
+        enabled, allow_all_models, expires_at, last_used_at, created_at
+      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10, NULL, ?11)
+    `).bind(
+      keyId, name, secret.slice(0, 13), `••••${secret.slice(-4)}`, hash,
+      encrypted.ciphertext, encrypted.nonce, encrypted.keyVersion,
+      scope.allowAllModels ? 1 : 0, expiresAt, timestamp,
+    ),
     env.DB.prepare(`
       INSERT INTO audit_events (id, actor, action, target_type, target_id, details, created_at)
       VALUES (?1, ?2, 'gateway_key.created', 'gateway_key', ?3, ?4, ?5)
-    `).bind(id("audit"), actor(identity), keyId, JSON.stringify({ name }), timestamp),
-  ]);
-  return response({ id: keyId, secret, message: "This key is shown once. Store it securely." }, 201);
+    `).bind(id("audit"), actor(identity), keyId, JSON.stringify({
+      name,
+      allowAllModels: scope.allowAllModels,
+      modelCount: scope.modelIds.length,
+    }), timestamp),
+  ];
+  for (const modelId of scope.modelIds) {
+    statements.push(env.DB.prepare(`
+      INSERT INTO gateway_key_models (gateway_key_id, model_route_id, created_at)
+      VALUES (?1, ?2, ?3)
+    `).bind(keyId, modelId, timestamp));
+  }
+  await env.DB.batch(statements);
+  return response({
+    id: keyId,
+    name,
+    secret,
+    allowAllModels: scope.allowAllModels,
+    modelIds: scope.modelIds,
+    message: "This key is shown once. Store it securely.",
+  }, 201);
+}
+
+async function revealGatewayKey(
+  env: Env,
+  identity: AdminIdentity,
+  keyId: string,
+): Promise<Response> {
+  const key = await env.DB.prepare(`
+    SELECT id, name, secret_ciphertext, secret_nonce, secret_key_version
+    FROM gateway_keys
+    WHERE id = ?1 AND enabled = 1
+    LIMIT 1
+  `).bind(keyId).first<{
+    id: string;
+    name: string;
+    secret_ciphertext: string | null;
+    secret_nonce: string | null;
+    secret_key_version: number;
+  }>();
+  if (!key) throw new GatewayError(404, "not_found", "Active gateway key not found.");
+  if (!key.secret_ciphertext || !key.secret_nonce) {
+    throw new GatewayError(409, "key_not_recoverable", "This legacy gateway key cannot be recovered. Create a replacement key.");
+  }
+  const secret = await decryptSecret(
+    key.secret_ciphertext,
+    key.secret_nonce,
+    env.CONFIG_ENCRYPTION_KEY,
+    gatewayKeyCredentialContext(key.id, key.secret_key_version),
+  );
+  await audit(env, identity, "gateway_key.revealed", "gateway_key", key.id);
+  return response({ id: key.id, name: key.name, secret });
+}
+
+async function updateGatewayKeyScope(
+  env: Env,
+  identity: AdminIdentity,
+  keyId: string,
+  raw: JsonObject,
+): Promise<Response> {
+  const existing = await env.DB.prepare("SELECT id FROM gateway_keys WHERE id = ?1").bind(keyId).first();
+  if (!existing) throw new GatewayError(404, "not_found", "Gateway key not found.");
+  const scope = await validateModelScope(env, raw);
+  const timestamp = now();
+  const statements: D1PreparedStatement[] = [
+    env.DB.prepare("UPDATE gateway_keys SET allow_all_models = ?1 WHERE id = ?2")
+      .bind(scope.allowAllModels ? 1 : 0, keyId),
+    env.DB.prepare("DELETE FROM gateway_key_models WHERE gateway_key_id = ?1").bind(keyId),
+  ];
+  for (const modelId of scope.modelIds) {
+    statements.push(env.DB.prepare(`
+      INSERT INTO gateway_key_models (gateway_key_id, model_route_id, created_at)
+      VALUES (?1, ?2, ?3)
+    `).bind(keyId, modelId, timestamp));
+  }
+  statements.push(env.DB.prepare(`
+    INSERT INTO audit_events (id, actor, action, target_type, target_id, details, created_at)
+    VALUES (?1, ?2, 'gateway_key.scope_updated', 'gateway_key', ?3, ?4, ?5)
+  `).bind(id("audit"), actor(identity), keyId, JSON.stringify({
+    allowAllModels: scope.allowAllModels,
+    modelCount: scope.modelIds.length,
+  }), timestamp));
+  await env.DB.batch(statements);
+  return response({ ok: true, allowAllModels: scope.allowAllModels, modelIds: scope.modelIds });
 }
 
 async function recentAudit(env: Env): Promise<Response> {
@@ -556,11 +824,20 @@ export async function handleAdminApi(request: Request, env: Env): Promise<Respon
     if (request.method === "POST") return createGatewayKey(env, identity, await body(request));
   }
   const keyMatch = /^\/admin\/api\/gateway-keys\/([^/]+)$/.exec(path);
-  if (keyMatch && request.method === "DELETE") {
-    const result = await env.DB.prepare("UPDATE gateway_keys SET enabled = 0 WHERE id = ?1").bind(keyMatch[1]!).run();
-    if (!result.meta.changes) throw new GatewayError(404, "not_found", "Gateway key not found.");
-    await audit(env, identity, "gateway_key.revoked", "gateway_key", keyMatch[1]!);
-    return response({ ok: true });
+  if (keyMatch) {
+    if (request.method === "PUT") {
+      return updateGatewayKeyScope(env, identity, keyMatch[1]!, await body(request));
+    }
+    if (request.method === "DELETE") {
+      const result = await env.DB.prepare("UPDATE gateway_keys SET enabled = 0 WHERE id = ?1").bind(keyMatch[1]!).run();
+      if (!result.meta.changes) throw new GatewayError(404, "not_found", "Gateway key not found.");
+      await audit(env, identity, "gateway_key.revoked", "gateway_key", keyMatch[1]!);
+      return response({ ok: true });
+    }
+  }
+  const revealKeyMatch = /^\/admin\/api\/gateway-keys\/([^/]+)\/reveal$/.exec(path);
+  if (revealKeyMatch && request.method === "POST") {
+    return revealGatewayKey(env, identity, revealKeyMatch[1]!);
   }
   if (path === "/admin/api/audit" && request.method === "GET") return recentAudit(env);
   throw new GatewayError(404, "not_found", "Unknown administrator endpoint.");

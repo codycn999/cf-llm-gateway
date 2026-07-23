@@ -1,6 +1,6 @@
 import { hashGatewayToken } from "./crypto";
 import { verifyCloudflareAccess } from "./access";
-import { GatewayError, type AdminIdentity, type Env } from "./types";
+import { GatewayError, type AdminIdentity, type Env, type GatewayKeyIdentity } from "./types";
 
 function clientKey(request: Request): string {
   const authorization = request.headers.get("authorization") ?? "";
@@ -22,7 +22,7 @@ function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
   return difference === 0;
 }
 
-export async function requireGatewayKey(request: Request, env: Env): Promise<string> {
+export async function requireGatewayKey(request: Request, env: Env): Promise<GatewayKeyIdentity> {
   const supplied = clientKey(request);
   if (!supplied) {
     throw new GatewayError(401, "authentication_error", "Invalid or missing gateway API key.");
@@ -30,17 +30,17 @@ export async function requireGatewayKey(request: Request, env: Env): Promise<str
   const keyHash = await hashGatewayToken(supplied, env.TOKEN_PEPPER);
   const now = Math.floor(Date.now() / 1000);
   const row = await env.DB.prepare(`
-    SELECT id
+    SELECT id, name
     FROM gateway_keys
     WHERE key_hash = ?1
       AND enabled = 1
       AND (expires_at IS NULL OR expires_at > ?2)
     LIMIT 1
-  `).bind(keyHash, now).first<{ id: string }>();
+  `).bind(keyHash, now).first<GatewayKeyIdentity>();
   if (!row) {
     throw new GatewayError(401, "authentication_error", "Invalid or missing gateway API key.");
   }
-  return row.id;
+  return row;
 }
 
 export async function requireAdmin(request: Request, env: Env): Promise<AdminIdentity> {

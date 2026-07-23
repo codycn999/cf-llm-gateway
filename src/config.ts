@@ -1,7 +1,11 @@
 import type { ProviderConfig } from "./types";
 
 export function upstreamUrl(provider: ProviderConfig, endpoint: string): string {
-  const base = provider.baseUrl.replace(/\/+$/, "");
+  let base = provider.baseUrl.replace(/\/+$/, "");
+  // Anthropic-compatible services such as DeepSeek publish an SDK-style base
+  // URL ending in /anthropic. Anthropic SDKs append /v1 before the resource,
+  // while this gateway otherwise expects a versioned API base URL.
+  if (provider.protocol === "anthropic" && /\/anthropic$/i.test(base)) base += "/v1";
   const normalizedEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
   return `${base}${normalizedEndpoint}`;
 }
