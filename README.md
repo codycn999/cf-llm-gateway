@@ -107,6 +107,8 @@ pnpm exec wrangler deploy --dry-run
 3. 不要运行 `pnpm configure`，也不要重新生成任何根密钥。
 4. 执行 `pnpm install --frozen-lockfile`、`pnpm run db:migrate`、`pnpm deploy`。
 
+> 若已启用上面的 GitHub 自动部署，正常发布用 `git push origin main` 即可（CI 会自动迁移并部署）；本节的手动 `db:migrate` + `deploy` 仅用于不经 GitHub 的临时直接部署，两者不要对同一次改动同时使用。
+
 Cloudflare Worker Secrets 保存在 Cloudflare 账户中，不会随 Git clone 下载，也不会在控制台中重新显示明文。在同一 Worker 上继续部署时它们会保留；如果要跨账户迁移现有 D1 数据，必须事先在外部密码管理器中保存原始 `CONFIG_ENCRYPTION_KEY` 和 `TOKEN_PEPPER`，否则加密数据无法无损恢复。不要把这些值写入 README、GitHub Actions 日志或仓库文件。
 
 ### 当前参考部署配置
@@ -195,8 +197,10 @@ CF_ACCESS_AUD           Access 应用的 Audience Tag
 
 ```text
 Production branch: main
-Build command:     pnpm install --frozen-lockfile
-Deploy command:    pnpm exec wrangler deploy
+构建命令:          无
+部署命令:          npx wrangler d1 migrations apply DB --remote && npx wrangler deploy
+版本命令:          npx wrangler versions upload
+非生产分支构建:    已禁用
 Root directory:    仓库根目录时留空
 ```
 
@@ -206,7 +210,9 @@ Worker 名称必须与 `wrangler.jsonc` 中的 `name` 一致：
 dual-protocol-llm-gateway
 ```
 
-GitHub 更新只部署代码和管理前端，不会覆盖 D1 中的供应商配置，也不会把 Cloudflare Secrets 写入仓库。
+部署命令里先执行 `wrangler d1 migrations apply DB --remote` 再 `wrangler deploy`，因此**推送到 `main` 会自动“先迁移、后部署”**：迁移是幂等的（已应用的自动跳过），新增 migration 会在部署前应用，避免代码与数据库结构不同步。要求构建使用的 API 令牌具备 **D1 编辑** 权限（自动生成的 Workers 构建令牌通常已包含）。
+
+采用自动部署后，日常发布**只需 `git push origin main`**，不要再本地 `pnpm deploy`，以免重复部署。GitHub 更新只应用代码、前端和数据库结构迁移，不会覆盖 D1 中的供应商配置数据，也不会把 Cloudflare Secrets 写入仓库。
 
 ## 手动数据库操作
 
