@@ -34,9 +34,22 @@ Anthropic Base URL: https://你的域名/anthropic
 
 | 客户端协议 | OpenAI 上游 | Anthropic 上游 |
 |---|---|---|
-| OpenAI Chat Completions | 原生透传 | 转换到 Anthropic Messages |
-| OpenAI Responses | 原生透传 | 非流式转换到 Anthropic Messages |
-| Anthropic Messages | 转换到 OpenAI Chat Completions | 原生透传 |
+| OpenAI Chat Completions | 原生透传（无损） | 有损转换到 Anthropic Messages |
+| OpenAI Responses | 原生透传（无损） | 有损非流式转换到 Anthropic Messages |
+| Anthropic Messages | 有损转换到 OpenAI Chat Completions | 原生透传（无损） |
+
+### 转换策略：同协议无损，跨协议有损
+
+- **原生 O 协议模型**通过 OpenAI 端点调用时**原生透传，无损**；通过 Anthropic 端点调用时**有损转换**。
+- **原生 A 协议模型**通过 Anthropic 端点调用时**原生透传，无损**；通过 OpenAI 端点调用时**有损转换**。
+- 每个响应都带 `x-gateway-conversion` 头：同协议为 `native (lossless)`，跨协议为 `<方向> (lossy)`。
+
+跨协议转换是**尽力而为**：两个协议各自独有、对方没有对等语义的字段会被**丢弃**（而不是报错），并在响应头 `x-gateway-dropped-fields` 中逐一列出，便于排查。被丢弃的字段主要有：
+
+- OpenAI→Anthropic：`seed`、`n`、`logprobs`、`logit_bias`、`frequency_penalty`、`presence_penalty`、`user`、`parallel_tool_calls`、`stream_options` 等。
+- Anthropic→OpenAI：`thinking`、`top_k`、`metadata`、`mcp_servers`、`context_management` 等。
+
+部分字段做了**尽力映射**以降低损失：`response_format`（json_object / json_schema）会转成注入到 Anthropic `system` 的 JSON 输出指令；`tool_choice: "none"` 双向互转；Anthropic 的 `thinking` 内容会以 `reasoning_content` 形式暴露在 OpenAI 响应中（含流式）。
 
 Chat Completions ↔ Messages 支持文本、URL/Base64 图片、函数工具调用和 SSE 流式转换。跨协议的 OpenAI Responses 流式事件暂未实现；使用 `stream:false` 或 Chat Completions。
 
@@ -106,7 +119,7 @@ Cloudflare Worker Secrets 保存在 Cloudflare 账户中，不会随 Git clone �
 | D1 binding | `DB` | 否 |
 | D1 名称 | `dual-protocol-llm-gateway` | 可修改 |
 | D1 database ID | 位于 `wrangler.jsonc` | 每个新账户必须重新生成 |
-| Migrations | `migrations/0001` 至 `0003` | 否，必须全部应用 |
+| Migrations | `migrations/0001` 至 `0004` | 否，必须全部应用 |
 | Compatibility date | `2026-07-20` | 一般不修改 |
 | Placement | `aws:ap-southeast-1` | 可按上游位置调整 |
 | 当前 workers.dev 地址 | `https://dual-protocol-llm-gateway.codycn999.workers.dev` | 每个账户不同 |
@@ -154,6 +167,7 @@ https://你的域名/admin/
 - 供应商 Key 仅显示末四位，编辑留空表示保持不变
 - 添加公开模型别名与真实上游模型
 - 测试端点连通性并发现模型；Anthropic 连接测试使用不触发推理的参数校验请求，兼容端点未提供模型目录时可回退到同一供应商的 OpenAI 端点
+- **OpenAI 端点能力探测**：对 openai 端点点击"测试连接"时，网关会用空请求体分别探测 `/chat/completions` 与 `/responses`（不消耗 token：404/405/501 视为不支持，其余状态码视为存在），并把结果持久化后在供应商卡片上标记为 `Chat + Responses` / `仅 Chat` / `仅 Responses` / `端点未检测`。这样可提前发现某些 OpenAI 兼容上游（如 DeepSeek、Ollama）没有 Responses API
 - 创建、复制、分配模型权限和撤销用户调用 Key
 - 查看最近 50 条管理操作
 

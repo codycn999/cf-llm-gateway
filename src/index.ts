@@ -3,9 +3,13 @@ import { upstreamHeaders, upstreamUrl } from "./config";
 import { handleAdminApi } from "./admin";
 import { listEnabledModelAliases, resolveModelFromDb } from "./db";
 import {
+  ANTHROPIC_ONLY_FIELDS,
+  OPENAI_ONLY_FIELDS,
+  OPENAI_RESPONSES_ONLY_FIELDS,
   anthropicResponseToOpenAIChat,
   anthropicResponseToOpenAIResponses,
   anthropicToOpenAIChat,
+  droppedFields,
   openAIChatResponseToAnthropic,
   openAIChatToAnthropic,
   openAIResponsesToAnthropic,
@@ -70,6 +74,17 @@ function modelList(aliases: string[], protocol: ClientProtocol, gatewayKeyName: 
     data: aliases.map((id) => ({ id, object: "model", created: 0, owned_by: "gateway" })),
     gateway_key: { name: gatewayKeyName },
   };
+}
+
+/**
+ * Tags a cross-protocol (lossy) response with the conversion direction and the
+ * request fields that were dropped because the target protocol has no faithful
+ * equivalent. Native same-protocol responses use "native (lossless)" instead.
+ */
+function markLossy(headers: Headers, direction: string, dropped: string[]): Headers {
+  headers.set("x-gateway-conversion", `${direction} (lossy)`);
+  if (dropped.length) headers.set("x-gateway-dropped-fields", dropped.join(","));
+  return headers;
 }
 
 function cleanResponseHeaders(upstream: Response, streaming: boolean): Headers {
@@ -179,10 +194,12 @@ async function nativeForward(
     body: outgoingBody,
     signal: request.signal,
   });
+  const responseHeaders = cleanResponseHeaders(upstream, body.stream === true);
+  responseHeaders.set("x-gateway-conversion", "native (lossless)");
   return new Response(upstream.body, {
     status: upstream.status,
     statusText: upstream.statusText,
-    headers: cleanResponseHeaders(upstream, body.stream === true),
+    headers: responseHeaders,
   });
 }
 
@@ -196,16 +213,21 @@ async function handleOpenAIChat(
     return nativeForward(request, "chat", body, rawBody, resolved);
   }
 
+  const dropped = droppedFields(body, OPENAI_ONLY_FIELDS);
   const converted = openAIChatToAnthropic(body, resolved.upstream);
   const upstream = await callUpstream(resolved.provider, "/messages", converted, request);
   if (!upstream.ok) return translatedUpstreamError(upstream, "openai");
   if (body.stream === true) {
     if (!upstream.body) throw new GatewayError(502, "upstream_error", "Upstream returned no stream body.");
     return new Response(anthropicStreamToOpenAIChat(upstream.body, resolved.alias), {
-      headers: cleanResponseHeaders(upstream, true),
+      headers: markLossy(cleanResponseHeaders(upstream, true), "openai->anthropic", dropped),
     });
   }
-  return jsonResponse(anthropicResponseToOpenAIChat(record(await upstream.json()), resolved.alias), upstream.status);
+  return jsonResponse(
+    anthropicResponseToOpenAIChat(record(await upstream.json()), resolved.alias),
+    upstream.status,
+    markLossy(new Headers(), "openai->anthropic", dropped),
+  );
 }
 
 async function handleOpenAIResponses(
@@ -224,10 +246,15 @@ async function handleOpenAIResponses(
       "Streaming OpenAI Responses→Anthropic conversion is not implemented. Use /openai/v1/chat/completions or stream=false.",
     );
   }
+  const dropped = droppedFields(body, OPENAI_RESPONSES_ONLY_FIELDS);
   const converted = openAIResponsesToAnthropic(body, resolved.upstream);
   const upstream = await callUpstream(resolved.provider, "/messages", converted, request);
   if (!upstream.ok) return translatedUpstreamError(upstream, "openai");
-  return jsonResponse(anthropicResponseToOpenAIResponses(record(await upstream.json()), resolved.alias), upstream.status);
+  return jsonResponse(
+    anthropicResponseToOpenAIResponses(record(await upstream.json()), resolved.alias),
+    upstream.status,
+    markLossy(new Headers(), "openai-responses->anthropic", dropped),
+  );
 }
 
 async function handleAnthropicMessages(
@@ -240,16 +267,21 @@ async function handleAnthropicMessages(
     return nativeForward(request, "messages", body, rawBody, resolved);
   }
 
+  const dropped = droppedFields(body, ANTHROPIC_ONLY_FIELDS);
   const converted = anthropicToOpenAIChat(body, resolved.upstream);
   const upstream = await callUpstream(resolved.provider, "/chat/completions", converted, request);
   if (!upstream.ok) return translatedUpstreamError(upstream, "anthropic");
   if (body.stream === true) {
     if (!upstream.body) throw new GatewayError(502, "upstream_error", "Upstream returned no stream body.");
     return new Response(openAIChatStreamToAnthropic(upstream.body, resolved.alias), {
-      headers: cleanResponseHeaders(upstream, true),
+      headers: markLossy(cleanResponseHeaders(upstream, true), "anthropic->openai", dropped),
     });
   }
-  return jsonResponse(openAIChatResponseToAnthropic(record(await upstream.json()), resolved.alias), upstream.status);
+  return jsonResponse(
+    openAIChatResponseToAnthropic(record(await upstream.json()), resolved.alias),
+    upstream.status,
+    markLossy(new Headers(), "anthropic->openai", dropped),
+  );
 }
 
 async function handleRequest(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {

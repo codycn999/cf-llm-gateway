@@ -102,6 +102,7 @@ export function anthropicStreamToOpenAIChat(
     if (type === "content_block_delta") {
       const delta = record(value.delta);
       if (delta.type === "text_delta") return chunk({ content: String(delta.text ?? "") });
+      if (delta.type === "thinking_delta") return chunk({ reasoning_content: String(delta.thinking ?? "") });
       if (delta.type === "input_json_delta") {
         const toolIndex = toolIndexes.get(Number(value.index ?? 0)) ?? 0;
         return chunk({ tool_calls: [{ index: toolIndex, function: { arguments: String(delta.partial_json ?? "") } }] });

@@ -101,9 +101,7 @@ function openAIToolChoiceToAnthropic(choice: unknown): unknown {
   if (choice === undefined) return undefined;
   if (choice === "auto") return { type: "auto" };
   if (choice === "required") return { type: "any" };
-  if (choice === "none") {
-    throw new GatewayError(400, "unsupported_feature", "Anthropic has no direct equivalent of tool_choice=none.");
-  }
+  if (choice === "none") return { type: "none" };
   const item = record(choice);
   const fn = record(item.function);
   if (item.type === "function" && typeof fn.name === "string") return { type: "tool", name: fn.name };
@@ -116,25 +114,57 @@ function anthropicToolChoiceToOpenAI(choice: unknown): unknown {
   const item = record(choice);
   if (item.type === "auto") return "auto";
   if (item.type === "any") return "required";
+  if (item.type === "none") return "none";
   if (item.type === "tool" && typeof item.name === "string") {
     return { type: "function", function: { name: item.name } };
   }
   throw new GatewayError(400, "unsupported_feature", "Unsupported Anthropic tool_choice value.");
 }
 
-function assertNoUnsupported(body: JsonObject, fields: string[], direction: string): void {
-  const found = fields.filter((field) => body[field] !== undefined);
-  if (found.length) {
-    throw new GatewayError(
-      400,
-      "unsupported_feature",
-      `${direction} conversion does not support: ${found.join(", ")}. Use the model's native protocol endpoint.`,
-    );
+/**
+ * Fields that exist in one protocol but have no faithful equivalent in the
+ * other. Cross-protocol conversion is intentionally lossy: these are dropped on
+ * a best-effort basis instead of rejected, and reported to the caller through
+ * the `x-gateway-dropped-fields` response header. Same-protocol calls never
+ * reach the converters — they are forwarded natively and stay lossless.
+ */
+export const OPENAI_ONLY_FIELDS = [
+  "audio", "logit_bias", "logprobs", "top_logprobs", "modalities", "n",
+  "prediction", "seed", "service_tier", "store", "stream_options",
+  "frequency_penalty", "presence_penalty", "parallel_tool_calls", "user",
+  "web_search_options",
+];
+
+export const ANTHROPIC_ONLY_FIELDS = [
+  "thinking", "output_config", "mcp_servers", "context_management",
+  "top_k", "metadata", "service_tier", "container",
+];
+
+export const OPENAI_RESPONSES_ONLY_FIELDS = [
+  "background", "conversation", "include", "previous_response_id",
+  "prompt", "reasoning", "text", "truncation",
+];
+
+/** Returns the subset of `fields` present in `body`, for lossy-conversion reporting. */
+export function droppedFields(body: JsonObject, fields: string[]): string[] {
+  return fields.filter((field) => body[field] !== undefined);
+}
+
+/** Best-effort JSON-output steering when the target protocol lacks response_format. */
+function responseFormatInstruction(format: unknown): string | undefined {
+  const item = record(format);
+  if (item.type === "json_object") {
+    return "You must respond with a single valid JSON object and no other text.";
   }
+  if (item.type === "json_schema") {
+    const schema = record(item.json_schema);
+    const shape = schema.schema ?? schema;
+    return `You must respond with a single valid JSON value conforming to this JSON Schema, and no other text:\n${JSON.stringify(shape)}`;
+  }
+  return undefined;
 }
 
 export function openAIChatToAnthropic(body: JsonObject, upstreamModel: string): JsonObject {
-  assertNoUnsupported(body, ["audio", "logit_bias", "logprobs", "modalities", "n", "prediction", "response_format", "seed"], "OpenAI→Anthropic");
   if (!Array.isArray(body.messages)) throw new GatewayError(400, "invalid_request", "messages must be an array.");
 
   const systemParts: string[] = [];
@@ -176,6 +206,9 @@ export function openAIChatToAnthropic(body: JsonObject, upstreamModel: string): 
     messages.push({ role, content });
   }
 
+  const formatInstruction = responseFormatInstruction(body.response_format);
+  if (formatInstruction) systemParts.push(formatInstruction);
+
   const stop = body.stop;
   return {
     model: upstreamModel,
@@ -192,7 +225,6 @@ export function openAIChatToAnthropic(body: JsonObject, upstreamModel: string): 
 }
 
 export function anthropicToOpenAIChat(body: JsonObject, upstreamModel: string): JsonObject {
-  assertNoUnsupported(body, ["thinking", "output_config", "mcp_servers", "context_management"], "Anthropic→OpenAI");
   if (!Array.isArray(body.messages)) throw new GatewayError(400, "invalid_request", "messages must be an array.");
 
   const messages: JsonObject[] = [];
@@ -292,11 +324,6 @@ function responsesInputToChatMessages(input: unknown): JsonObject[] {
 }
 
 export function openAIResponsesToAnthropic(body: JsonObject, upstreamModel: string): JsonObject {
-  assertNoUnsupported(
-    body,
-    ["background", "conversation", "include", "previous_response_id", "prompt", "reasoning", "text", "truncation"],
-    "OpenAI Responses→Anthropic",
-  );
   const chatBody: JsonObject = {
     model: body.model,
     messages: responsesInputToChatMessages(body.input),
@@ -316,6 +343,10 @@ export function openAIResponsesToAnthropic(body: JsonObject, upstreamModel: stri
 export function anthropicResponseToOpenAIChat(response: JsonObject, alias: string): JsonObject {
   const content = Array.isArray(response.content) ? response.content : [];
   const text = content.filter((part) => record(part).type === "text").map((part) => String(record(part).text ?? "")).join("");
+  const reasoning = content
+    .filter((part) => record(part).type === "thinking")
+    .map((part) => String(record(part).thinking ?? ""))
+    .join("");
   const toolCalls = content
     .filter((part) => record(part).type === "tool_use")
     .map((part) => {
@@ -336,7 +367,12 @@ export function anthropicResponseToOpenAIChat(response: JsonObject, alias: strin
     model: alias,
     choices: [{
       index: 0,
-      message: { role: "assistant", content: text || null, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) },
+      message: {
+        role: "assistant",
+        content: text || null,
+        ...(reasoning ? { reasoning_content: reasoning } : {}),
+        ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+      },
       finish_reason: anthropicStopToOpenAI(response.stop_reason),
     }],
     usage: { prompt_tokens: promptTokens, completion_tokens: completionTokens, total_tokens: promptTokens + completionTokens },

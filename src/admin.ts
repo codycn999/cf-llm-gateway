@@ -52,6 +52,14 @@ interface EndpointRow {
   key_hint: string;
   anthropic_version: string | null;
   enabled: number;
+  supports_chat: number | null;
+  supports_responses: number | null;
+  capabilities_checked_at: number | null;
+}
+
+interface OpenAICapabilities {
+  chatCompletions: boolean;
+  responses: boolean;
 }
 
 interface ModelRow {
@@ -231,6 +239,9 @@ async function providerPayload(env: Env): Promise<JsonObject> {
           apiKeyHint: endpoint.key_hint,
           anthropicVersion: endpoint.anthropic_version,
           enabled: endpoint.enabled === 1,
+          supportsChat: endpoint.supports_chat === null ? null : endpoint.supports_chat === 1,
+          supportsResponses: endpoint.supports_responses === null ? null : endpoint.supports_responses === 1,
+          capabilitiesCheckedAt: endpoint.capabilities_checked_at,
         })),
       models: modelsResult.results
         .filter((model) => model.provider_id === provider.id)
@@ -389,7 +400,11 @@ async function testEndpoint(env: Env, providerId: string, protocol: ProviderProt
     models: [{ alias: "test", upstream: "test" }],
     anthropicVersion: endpoint.anthropic_version ?? "2023-06-01",
   };
-  return protocol === "anthropic" ? probeAnthropicConnection(provider) : modelCatalog(provider);
+  if (protocol === "anthropic") return probeAnthropicConnection(provider);
+
+  const report = await buildModelCatalog(provider, undefined, true);
+  if (report.capabilities) await persistCapabilities(env, endpoint.id, report.capabilities);
+  return response(report, report.ok ? 200 : 422);
 }
 
 export async function probeAnthropicConnection(provider: ProviderConfig): Promise<Response> {
@@ -570,8 +585,65 @@ async function fetchModelCatalog(provider: ProviderConfig): Promise<CatalogResul
   };
 }
 
-async function modelCatalog(provider: ProviderConfig, fallbackProvider?: ProviderConfig): Promise<Response> {
+/**
+ * Detects whether an upstream path exists by POSTing an intentionally empty
+ * body. A 404/405/501 (or a redirect) means the route is not implemented; any
+ * other status — including a 400 validation error or a 401/403 auth rejection —
+ * proves the route is present. This never spends tokens.
+ */
+async function probeEndpointExists(provider: ProviderConfig, endpointPath: string): Promise<boolean | null> {
+  try {
+    const upstream = await fetch(upstreamUrl(provider, endpointPath), {
+      method: "POST",
+      headers: upstreamHeaders(provider),
+      body: "{}",
+      redirect: "manual",
+    });
+    if (upstream.status >= 300 && upstream.status < 400) return false;
+    return ![404, 405, 501].includes(upstream.status);
+  } catch {
+    return null;
+  }
+}
+
+/** Probes the two OpenAI request surfaces. Returns null only if neither probe reached the upstream. */
+export async function probeOpenAICapabilities(provider: ProviderConfig): Promise<OpenAICapabilities | null> {
+  const [chat, responses] = await Promise.all([
+    probeEndpointExists(provider, "/chat/completions"),
+    probeEndpointExists(provider, "/responses"),
+  ]);
+  if (chat === null && responses === null) return null;
+  return { chatCompletions: chat === true, responses: responses === true };
+}
+
+async function persistCapabilities(env: Env, endpointId: string, capabilities: OpenAICapabilities): Promise<void> {
+  await env.DB.prepare(`
+    UPDATE provider_endpoints
+    SET supports_chat = ?1, supports_responses = ?2, capabilities_checked_at = ?3
+    WHERE id = ?4
+  `).bind(capabilities.chatCompletions ? 1 : 0, capabilities.responses ? 1 : 0, now(), endpointId).run();
+}
+
+interface CatalogReport {
+  ok: boolean;
+  status: number;
+  latencyMs: number;
+  models: string[];
+  message: string;
+  catalogProtocol: ProviderProtocol | undefined;
+  fallbackUsed: boolean;
+  capabilities?: OpenAICapabilities;
+}
+
+async function buildModelCatalog(
+  provider: ProviderConfig,
+  fallbackProvider?: ProviderConfig,
+  probeCapabilities = false,
+): Promise<CatalogReport> {
   const started = Date.now();
+  const capabilitiesPromise = probeCapabilities && provider.protocol === "openai"
+    ? probeOpenAICapabilities(provider)
+    : Promise.resolve<OpenAICapabilities | null>(null);
   let catalog = await fetchModelCatalog(provider);
   let fallbackUsed = false;
   if (!catalog.ok && fallbackProvider && [404, 405, 501].includes(catalog.status)) {
@@ -584,7 +656,8 @@ async function modelCatalog(provider: ProviderConfig, fallbackProvider?: Provide
           message: `Anthropic models endpoint is unavailable; OpenAI fallback failed: ${fallbackCatalog.message}`,
         };
   }
-  return response({
+  const capabilities = await capabilitiesPromise;
+  return {
     ok: catalog.ok,
     status: catalog.status,
     latencyMs: Date.now() - started,
@@ -592,7 +665,17 @@ async function modelCatalog(provider: ProviderConfig, fallbackProvider?: Provide
     message: catalog.message,
     catalogProtocol: fallbackUsed ? fallbackProvider?.protocol : provider.protocol,
     fallbackUsed,
-  }, catalog.ok ? 200 : 422);
+    ...(capabilities ? { capabilities } : {}),
+  };
+}
+
+async function modelCatalog(
+  provider: ProviderConfig,
+  fallbackProvider?: ProviderConfig,
+  probeCapabilities = false,
+): Promise<Response> {
+  const report = await buildModelCatalog(provider, fallbackProvider, probeCapabilities);
+  return response(report, report.ok ? 200 : 422);
 }
 
 async function gatewayKeys(env: Env): Promise<Response> {

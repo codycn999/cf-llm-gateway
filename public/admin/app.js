@@ -90,6 +90,22 @@ function render() {
   renderAudit();
 }
 
+function capabilityText(supportsChat, supportsResponses) {
+  if (supportsChat && supportsResponses) return { text: "Chat + Responses", cls: "both" };
+  if (supportsChat) return { text: "仅 Chat", cls: "partial" };
+  if (supportsResponses) return { text: "仅 Responses", cls: "partial" };
+  return { text: "均不支持", cls: "none" };
+}
+
+function capabilityBadge(endpoint) {
+  if (endpoint.protocol !== "openai") return "";
+  if (endpoint.supportsChat === null || endpoint.supportsChat === undefined) {
+    return `<span class="cap-badge unknown" title="尚未探测。点击“测试连接”检测该上游支持哪些 OpenAI 端点。">端点未检测</span>`;
+  }
+  const { text, cls } = capabilityText(endpoint.supportsChat, endpoint.supportsResponses);
+  return `<span class="cap-badge ${cls}" title="最近一次测试探测到的 OpenAI 请求端点支持情况">${text}</span>`;
+}
+
 function renderProviders() {
   const grid = $("#providerGrid");
   if (!state.providers.length) {
@@ -107,6 +123,7 @@ function renderProviders() {
           <div class="endpoint-item">
             <span class="protocol">${escapeHtml(endpoint.protocol)}</span>
             <span class="endpoint-url" title="${escapeHtml(endpoint.baseUrl)}">${escapeHtml(endpoint.baseUrl)} · ${escapeHtml(endpoint.apiKeyHint)}</span>
+            ${capabilityBadge(endpoint)}
             <button class="mini-action" data-test-provider="${provider.id}" data-protocol="${endpoint.protocol}" type="button">测试连接</button>
           </div>
         `).join("")}
@@ -338,7 +355,11 @@ async function testProvider(providerId, protocol, button) {
     const result = await api(`/admin/api/providers/${providerId}/test`, {
       method: "POST", body: JSON.stringify({ protocol }),
     });
-    toast(`${protocol} 连接正常 · ${result.latencyMs}ms${result.models.length ? ` · 发现 ${result.models.length} 个模型` : ""}`);
+    const caps = result.capabilities
+      ? ` · ${capabilityText(result.capabilities.chatCompletions, result.capabilities.responses).text}`
+      : "";
+    toast(`${protocol} 连接正常 · ${result.latencyMs}ms${result.models.length ? ` · 发现 ${result.models.length} 个模型` : ""}${caps}`);
+    if (result.capabilities) await refreshAll();
   } catch (error) { toast(error.message, "error"); }
   finally { button.textContent = original; button.disabled = false; }
 }

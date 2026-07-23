@@ -69,8 +69,13 @@ h1 { margin-bottom: 10px; font-family: Georgia, "Times New Roman", serif; font-s
 .badge { display: inline-flex; align-items: center; gap: 6px; height: 25px; padding: 0 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 11px; white-space: nowrap; }
 .badge.live { border-color: rgba(99, 230, 181, .24); background: rgba(99, 230, 181, .08); color: var(--mint); }
 .endpoint-list { display: grid; gap: 7px; margin: 14px 0; }
-.endpoint-item { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; gap: 9px; align-items: center; padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px; background: rgba(6, 14, 12, .35); }
+.endpoint-item { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto auto; gap: 9px; align-items: center; padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px; background: rgba(6, 14, 12, .35); }
 .protocol { font-size: 11px; font-weight: 800; letter-spacing: .09em; text-transform: uppercase; }
+.cap-badge { padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 10px; white-space: nowrap; color: var(--muted); cursor: help; }
+.cap-badge.both { border-color: rgba(99, 230, 181, .24); background: rgba(99, 230, 181, .08); color: var(--mint); }
+.cap-badge.partial { border-color: rgba(240, 200, 110, .28); background: rgba(240, 200, 110, .08); color: #f0c86e; }
+.cap-badge.none { border-color: rgba(240, 120, 120, .28); background: rgba(240, 120, 120, .08); color: #f08a8a; }
+.cap-badge.unknown { opacity: .75; }
 .endpoint-url { min-width: 0; overflow: hidden; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .mini-action { border: 0; background: none; color: var(--mint); font-size: 11px; cursor: pointer; }
 .model-chips { display: flex; flex-wrap: wrap; gap: 7px; min-height: 27px; }

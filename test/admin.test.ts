@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { handleAdminApi, probeAnthropicConnection } from "../src/admin";
+import { handleAdminApi, probeAnthropicConnection, probeOpenAICapabilities } from "../src/admin";
 import type { Env, ProviderConfig } from "../src/types";
 import { encryptSecret } from "../src/crypto";
 
@@ -200,6 +200,40 @@ describe("administrator API", () => {
     const result = await probeAnthropicConnection(provider);
     expect(result.status).toBe(200);
     expect(await result.json()).toMatchObject({ ok: true, status: 400, models: [] });
+  });
+
+  it("detects which OpenAI request surfaces an upstream implements", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "https://api.deepseek.com/v1/chat/completions") {
+        // Empty body fails validation but proves the route exists.
+        return new Response(JSON.stringify({ error: { message: "model required" } }), { status: 400 });
+      }
+      if (url === "https://api.deepseek.com/v1/responses") {
+        return new Response("Not Found", { status: 404 });
+      }
+      throw new Error(`unexpected probe url: ${url}`);
+    }));
+    const provider: ProviderConfig = {
+      id: "test",
+      protocol: "openai",
+      baseUrl: "https://api.deepseek.com/v1",
+      apiKey: "temporary-key",
+      models: [],
+    };
+    expect(await probeOpenAICapabilities(provider)).toEqual({ chatCompletions: true, responses: false });
+  });
+
+  it("reports null capabilities when the upstream is unreachable", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("network down"); }));
+    const provider: ProviderConfig = {
+      id: "test",
+      protocol: "openai",
+      baseUrl: "https://api.example/v1",
+      apiKey: "temporary-key",
+      models: [],
+    };
+    expect(await probeOpenAICapabilities(provider)).toBeNull();
   });
 
   it("does not accept an Anthropic authentication error as a successful connection", async () => {
