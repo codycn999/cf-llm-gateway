@@ -214,6 +214,47 @@ dual-protocol-llm-gateway
 
 采用自动部署后，日常发布**只需 `git push origin main`**，不要再本地 `pnpm deploy`，以免重复部署。GitHub 更新只应用代码、前端和数据库结构迁移，不会覆盖 D1 中的供应商配置数据，也不会把 Cloudflare Secrets 写入仓库。
 
+## 双账号部署（同一仓库触发两个 Cloudflare 账号）
+
+同一个 GitHub 仓库可以同时被两个独立的 Cloudflare 账号连接，`git push origin main` 一次即可让两个账号各自部署。两边共享代码、前端和数据库**结构**，但各用自己的 D1，供应商配置、上游 Key、用户 Key 等**运行时数据互不相通**。
+
+配置模型：`wrangler.jsonc` 顶层是账号 A（原部署账户），`env.acct2` 是账号 B。`assets` 与 `d1_databases` 是 environment 不继承的键，因此在 `env.acct2` 中重复声明；`main`、`compatibility_date`、`placement`、`observability` 由顶层继承。
+
+```jsonc
+{
+  "name": "dual-protocol-llm-gateway",
+  "d1_databases": [{ "binding": "DB", "database_id": "账号A的D1 ID", ... }],
+  "env": {
+    "acct2": {
+      "name": "dual-protocol-llm-gateway",
+      "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
+      "d1_databases": [{ "binding": "DB", "database_id": "账号B的D1 ID", ... }]
+    }
+  }
+}
+```
+
+### 账号 B 一次性初始化
+
+1. **创建账号 B 的 D1**：登录**账号 B**（`pnpm exec wrangler login`），执行 `pnpm exec wrangler d1 create dual-protocol-llm-gateway`，把输出的 `database_id` 填进 `wrangler.jsonc` 的 `env.acct2.d1_databases[0].database_id`，提交并推送。D1 ID 不是密钥，可进仓库。
+2. **配置账号 B 的 Secrets**（登录账号 B 时执行，值须与账号 A 各自独立、不进仓库）：
+
+   ```bash
+   pnpm exec wrangler secret put CONFIG_ENCRYPTION_KEY --env acct2
+   pnpm exec wrangler secret put TOKEN_PEPPER --env acct2
+   pnpm exec wrangler secret put ADMIN_TOKEN --env acct2
+   ```
+3. **在账号 B 的控制台连接同一 GitHub 仓库**：`Workers & Pages → Worker → Settings → Builds`，授权访问本仓库（同一仓库允许多个 Cloudflare 账号各自授权）。账号 B 的构建配置为：
+
+   ```text
+   Production branch: main
+   构建命令:          无
+   部署命令:          npx wrangler d1 migrations apply DB --remote --env acct2 && npx wrangler deploy --env acct2
+   版本命令:          npx wrangler versions upload --env acct2
+   ```
+
+账号 A 的构建配置保持不变（不带 `--env`）。账号 B 首次推送时，部署命令中的 `migrations apply --env acct2` 会把全部 migration 应用到账号 B 的新 D1，自动建好表结构，无需手动初始化。账号 B 的构建令牌同样需要 **D1 编辑** 权限。
+
 ## 手动数据库操作
 
 查看迁移：

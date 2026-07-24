@@ -28,5 +28,37 @@
   "observability": {
     "enabled": true,
     "head_sampling_rate": 0.1
+  },
+  // 顶层配置 = 账号 A（原部署账户），继续用 `wrangler deploy` 部署。
+  // 账号 B 用下面的独立 environment，用 `wrangler deploy --env acct2` 部署。
+  // 两个账号连接同一个 GitHub 仓库、同一个 main 分支，push 一次各自部署到自己的 D1，数据互不相通。
+  "env": {
+    "acct2": {
+      // 不同 Cloudflare 账号里 Worker 名称各自独立，这里保持同名即可；想改成别的名字也可以。
+      "name": "dual-protocol-llm-gateway",
+      // assets / d1_databases 是 environment 不继承的键，必须在这里重复声明。
+      "assets": {
+        "directory": "./public",
+        "binding": "ASSETS",
+        "run_worker_first": true
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "dual-protocol-llm-gateway",
+          // 账号 B（Chenponsh）自己的 D1，由 `wrangler d1 create` 生成。
+          "database_id": "a02dad22-0c00-4fcd-be1f-322537457532",
+          "migrations_dir": "migrations"
+        }
+      ],
+      // secrets 声明同样不被 environment 继承，需在此重复。实际值仍用
+      // `wrangler secret put ... --env acct2` 单独写入账号 B，不进仓库。
+      "secrets": {
+        "required": [
+          "CONFIG_ENCRYPTION_KEY",
+          "TOKEN_PEPPER"
+        ]
+      }
+    }
   }
 }
