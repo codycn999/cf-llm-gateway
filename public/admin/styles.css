@@ -3,10 +3,10 @@
 
   /* Layered neutral-gray surfaces — each step a touch lighter so structure reads clearly */
   --bg: #0c0d0e;           /* app base, deepest */
-  --surface: #17181a;      /* panels, tables, modals, cards */
-  --surface-2: #1e2022;    /* raised: metric cards, headers */
-  --surface-3: #282a2d;    /* hover / strongest raised */
-  --inset: #101113;        /* recessed: inputs, endpoint rows */
+  --surface: #212327;      /* panels, tables, modals, cards */
+  --surface-2: #2a2d31;    /* raised: metric cards, headers */
+  --surface-3: #35383d;    /* hover / strongest raised */
+  --inset: #161719;        /* recessed: inputs, endpoint rows */
 
   /* Hairlines — neutral, visible enough to separate surfaces from the base */
   --line: rgba(255, 255, 255, .09);
@@ -17,15 +17,12 @@
   --faint: #6b7075;
   --label: #c3c7cb;        /* form labels, small captions */
 
-  /* Accent — single source of truth for the theme color.
-     Recolor the entire UI by editing --accent-rgb (R, G, B): widen the gap
-     between the channels for more saturation, narrow it for less. Can also be
-     overridden at runtime, e.g.
-     document.documentElement.style.setProperty('--accent-rgb', '80, 150, 220'). */
+  /* Accent — single source of truth for the theme color. These two are the
+     build-time default; /admin/theme.js overrides them on :root from the
+     user's saved pick (topbar color picker, stored in localStorage). */
   --accent-rgb: 122, 205, 173;      /* softened mint (lower saturation) */
   --mint: rgb(var(--accent-rgb));
   --on-accent: #082019;             /* text / icon color on top of the accent */
-  --mint-dark: #092c22;
   --amber: #f7c96b;
   --danger: #ff8f88;
 
@@ -181,6 +178,27 @@ em { margin-left: 5px; color: var(--muted); font-style: normal; }
 .toast { min-width: 260px; padding: 12px 15px; border: 1px solid var(--line-strong); border-radius: 11px; background: var(--surface-3); box-shadow: var(--shadow); font-size: 13px; animation: toast-in .2s ease; }
 .toast.error { border-color: rgba(255, 143, 136, .35); color: #ffc3bf; }
 @keyframes toast-in { from { transform: translateY(8px); opacity: 0; } }
+
+/* Accent picker — injected into .topbar-actions by /admin/theme.js */
+.accent-picker { position: relative; display: inline-flex; }
+.accent-trigger { width: 32px; height: 32px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 9px; background: transparent; cursor: pointer; transition: 140ms ease; }
+.accent-trigger:hover { border-color: var(--line-strong); }
+.accent-trigger:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+.accent-trigger i { width: 14px; height: 14px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 10px rgba(var(--accent-rgb), .45); }
+.accent-pop { position: absolute; top: calc(100% + 8px); right: 0; z-index: 30; width: 208px; border: 1px solid var(--line-strong); border-radius: 12px; padding: 13px; background: var(--surface-2); box-shadow: var(--shadow); }
+.accent-pop[hidden] { display: none; }
+.accent-pop-title { margin: 0 0 10px; color: var(--label); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; }
+.accent-swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.accent-swatch { width: 100%; aspect-ratio: 1; border: 1px solid var(--line); border-radius: 8px; padding: 0; background: var(--swatch); cursor: pointer; transition: 140ms ease; }
+.accent-swatch:hover { transform: translateY(-1px); }
+.accent-swatch[aria-pressed="true"] { border-color: var(--text); box-shadow: 0 0 0 2px var(--surface-2), 0 0 0 3px var(--text); }
+.accent-swatch:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.accent-custom { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; color: var(--label); font-size: 12px; }
+.accent-custom input { width: 44px; height: 28px; min-height: 0; border: 1px solid var(--line); border-radius: 7px; padding: 2px; background: var(--inset); cursor: pointer; }
+.accent-custom input::-webkit-color-swatch-wrapper { padding: 0; }
+.accent-custom input::-webkit-color-swatch { border: 0; border-radius: 4px; }
+.accent-reset { margin-top: 10px; border: 0; padding: 0; background: none; color: var(--muted); cursor: pointer; font-size: 12px; }
+.accent-reset:hover { color: var(--text); }
 
 @media (max-width: 780px) {
   .shell { width: min(100% - 24px, 1180px); }
