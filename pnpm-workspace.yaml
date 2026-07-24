@@ -1,3 +1,10 @@
+# Single-package repo (root is the only project). The explicit `packages`
+# field is required by some pnpm versions (e.g. the pnpm 10.11 that Cloudflare
+# Workers Builds uses) — without it `pnpm install` fails with
+# "packages field missing or empty".
+packages:
+  - .
+
 allowBuilds:
   esbuild: true
   sharp: true
