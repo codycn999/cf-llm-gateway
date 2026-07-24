@@ -1,0 +1,42 @@
+name: Deploy account B (acct2)
+
+# Account A deploys via Cloudflare Workers Builds (unchanged). This workflow
+# deploys the SAME repo to a second, independent Cloudflare account (Chenponsh)
+# using the env.acct2 config in wrangler.jsonc and account B's API token.
+# One push to main -> account A builds on Cloudflare, this Action deploys B.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-acct2
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN_ACCT2 }}
+      CLOUDFLARE_ACCOUNT_ID: a92b2440ceaa3e07c422fcd40cfb452f
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Apply D1 migrations (account B)
+        run: pnpm exec wrangler d1 migrations apply DB --remote --env acct2
+
+      - name: Deploy Worker (account B)
+        run: pnpm exec wrangler deploy --env acct2
