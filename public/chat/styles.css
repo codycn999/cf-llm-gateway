@@ -4,23 +4,23 @@
 
 .workspace {
   display: grid;
-  grid-template-columns: 330px minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: 320px minmax(0, 1fr);
+  gap: 14px;
   min-height: calc(100vh - 92px);
-  padding: 20px 0 24px;
+  padding: 16px 0 20px;
 }
 
 .settings-panel,
 .conversation-panel {
   border: 1px solid var(--line);
-  border-radius: 16px;
-  background: var(--panel);
+  border-radius: 15px;
+  background: var(--surface);
   box-shadow: var(--shadow);
 }
 
 .settings-panel {
   align-self: start;
-  padding: 20px;
+  padding: 18px;
 }
 
 .settings-heading {
@@ -36,21 +36,21 @@
 
 .settings-heading h1 {
   margin: 0;
-  font-size: 31px;
-  line-height: 1.08;
+  font-size: 22px;
+  line-height: 1.1;
 }
 
 .settings-copy {
-  margin: 13px 0 20px;
+  margin: 11px 0 16px;
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 1.55;
 }
 
 .settings-form,
 #modelSettings {
   display: grid;
-  gap: 16px;
+  gap: 14px;
 }
 
 #modelSettings {
@@ -76,14 +76,19 @@ textarea {
   border-radius: 8px;
   padding: 10px 11px;
   resize: vertical;
-  background: rgba(4, 12, 10, .55);
+  background: var(--inset);
   color: var(--text);
   font: inherit;
   line-height: 1.55;
+  transition: border-color 140ms ease;
+}
+
+textarea:hover {
+  border-color: var(--line-strong);
 }
 
 textarea::placeholder {
-  color: #526660;
+  color: #5b5f63;
 }
 
 textarea:focus-visible,
@@ -117,7 +122,7 @@ input[type="range"]:focus-visible {
 
 .settings-divider {
   height: 1px;
-  margin: 20px 0;
+  margin: 16px 0;
   background: var(--line);
 }
 
@@ -134,7 +139,7 @@ input[type="range"]:focus-visible {
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 6px;
-  color: #b9cbc5;
+  color: var(--label);
   font-size: 11px;
 }
 
@@ -176,8 +181,8 @@ input[type="range"] {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-top: 20px;
-  padding-top: 15px;
+  margin-top: 16px;
+  padding-top: 14px;
   border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: 11px;
@@ -205,11 +210,11 @@ input[type="range"] {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 66px;
+  min-height: 58px;
   gap: 16px;
-  padding: 13px 18px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--line);
-  background: rgba(10, 20, 17, .34);
+  background: var(--surface-2);
 }
 
 .conversation-header > div:first-child {
@@ -226,7 +231,7 @@ input[type="range"] {
 
 .conversation-header strong {
   font-family: Georgia, "Times New Roman", serif;
-  font-size: 19px;
+  font-size: 18px;
   font-weight: 400;
 }
 
@@ -244,9 +249,9 @@ input[type="range"] {
 
 .messages {
   overflow-y: auto;
-  padding: 28px clamp(18px, 4vw, 58px);
+  padding: 24px clamp(16px, 4vw, 52px);
   scroll-behavior: smooth;
-  scrollbar-color: rgba(143, 166, 158, .32) transparent;
+  scrollbar-color: rgba(255, 255, 255, .2) transparent;
 }
 
 .empty-chat {
@@ -263,19 +268,19 @@ input[type="range"] {
   width: 54px;
   height: 54px;
   margin-bottom: 20px;
-  border: 1px solid rgba(99, 230, 181, .34);
+  border: 1px solid rgba(var(--accent-rgb), .34);
   border-radius: 15px;
-  background: linear-gradient(145deg, rgba(99, 230, 181, .16), rgba(99, 230, 181, .03));
+  background: linear-gradient(145deg, rgba(var(--accent-rgb), .16), rgba(var(--accent-rgb), .03));
   color: var(--mint);
   font-family: Georgia, serif;
   font-size: 25px;
-  box-shadow: 0 18px 55px rgba(37, 145, 105, .12);
+  box-shadow: 0 18px 55px rgba(var(--accent-rgb), .12);
 }
 
 .empty-chat h2 {
   margin-bottom: 8px;
   font-family: Georgia, "Times New Roman", serif;
-  font-size: clamp(24px, 3vw, 32px);
+  font-size: clamp(20px, 2.4vw, 26px);
   font-weight: 400;
 }
 
@@ -297,15 +302,15 @@ input[type="range"] {
   border: 1px solid var(--line);
   border-radius: 999px;
   padding: 8px 12px;
-  background: rgba(255, 255, 255, .025);
-  color: #b9cbc5;
+  background: var(--surface-2);
+  color: var(--label);
   cursor: pointer;
   font-size: 12px;
   transition: 160ms ease;
 }
 
 .prompt-suggestions button:hover:not(:disabled) {
-  border-color: rgba(99, 230, 181, .35);
+  border-color: rgba(var(--accent-rgb), .35);
   color: var(--mint);
   transform: translateY(-1px);
 }
@@ -320,7 +325,7 @@ input[type="range"] {
   grid-template-columns: 34px minmax(0, 1fr);
   gap: 12px;
   max-width: 860px;
-  margin: 0 auto 24px;
+  margin: 0 auto 20px;
   animation: message-in .2s ease both;
 }
 
@@ -331,14 +336,14 @@ input[type="range"] {
   height: 34px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: rgba(255, 255, 255, .035);
+  background: var(--surface-2);
   color: var(--muted);
   font-family: Georgia, serif;
 }
 
 .message.assistant .message-avatar {
-  border-color: rgba(99, 230, 181, .28);
-  background: rgba(99, 230, 181, .08);
+  border-color: rgba(var(--accent-rgb), .28);
+  background: rgba(var(--accent-rgb), .08);
   color: var(--mint);
 }
 
@@ -366,9 +371,9 @@ input[type="range"] {
 
 .message-copy {
   overflow-wrap: anywhere;
-  color: #dbe8e3;
+  color: #e2e4e6;
   font-size: 14px;
-  line-height: 1.72;
+  line-height: 1.65;
   white-space: pre-wrap;
 }
 
@@ -377,7 +382,7 @@ input[type="range"] {
   border: 1px solid var(--line);
   border-radius: 4px 13px 13px 13px;
   padding: 10px 13px;
-  background: rgba(255, 255, 255, .035);
+  background: var(--surface-2);
 }
 
 .copy-message {
@@ -409,9 +414,9 @@ input[type="range"] {
 }
 
 .composer {
-  padding: 14px clamp(16px, 3vw, 36px) 18px;
+  padding: 13px clamp(16px, 3vw, 36px) 16px;
   border-top: 1px solid var(--line);
-  background: rgba(8, 17, 14, .72);
+  background: var(--surface-2);
 }
 
 .composer-box {
@@ -419,13 +424,13 @@ input[type="range"] {
   margin: 0 auto;
   border: 1px solid var(--line-strong);
   border-radius: 13px;
-  background: rgba(4, 12, 10, .62);
+  background: var(--inset);
   transition: 160ms ease;
 }
 
 .composer-box:focus-within {
-  border-color: rgba(99, 230, 181, .5);
-  box-shadow: 0 0 0 3px rgba(99, 230, 181, .06);
+  border-color: rgba(var(--accent-rgb), .5);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .06);
 }
 
 .composer textarea {
@@ -466,7 +471,7 @@ input[type="range"] {
   border-radius: 9px;
   padding: 0 11px;
   background: var(--mint);
-  color: #082019;
+  color: var(--on-accent);
   cursor: pointer;
   font-weight: 750;
 }
