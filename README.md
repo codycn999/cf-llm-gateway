@@ -216,9 +216,14 @@ dual-protocol-llm-gateway
 
 ## 双账号部署（同一仓库触发两个 Cloudflare 账号）
 
-同一个 GitHub 仓库可以同时被两个独立的 Cloudflare 账号连接，`git push origin main` 一次即可让两个账号各自部署。两边共享代码、前端和数据库**结构**，但各用自己的 D1，供应商配置、上游 Key、用户 Key 等**运行时数据互不相通**。
+同一个 GitHub 仓库可以同时部署到两个独立的 Cloudflare 账号，`git push origin main` 一次即可让两个账号各自部署。两边共享代码、前端和数据库**结构**，但各用自己的 D1，供应商配置、上游 Key、用户 Key 等**运行时数据互不相通**。
 
-配置模型：`wrangler.jsonc` 顶层是账号 A（原部署账户），`env.acct2` 是账号 B。`assets` 与 `d1_databases` 是 environment 不继承的键，因此在 `env.acct2` 中重复声明；`main`、`compatibility_date`、`placement`、`observability` 由顶层继承。
+- **账号 A（仓库所在的 GitHub 账户）**：用 Cloudflare Workers Builds 部署（见上一节「GitHub 自动部署」），命令**不带** `--env`。
+- **账号 B（第二个 Cloudflare 账号）**：用仓库里的 GitHub Actions 工作流 [`.github/workflows/deploy-acct2.yml`](.github/workflows/deploy-acct2.yml) 部署，命令带 `--env acct2`。
+
+> **为什么账号 B 不能也用 Workers Builds？** 一个 GitHub 账号上「Cloudflare Workers and Pages」App 只能安装一份，而一份安装只能绑定一个 Cloudflare 账号。仓库所在 GitHub 账户的这份安装已被账号 A 占用，账号 B 无法复用，所以第二个账号改用 GitHub Actions + 该账号的 API Token 直接调 Cloudflare 部署，完全绕开 GitHub App 绑定限制。
+
+配置模型：`wrangler.jsonc` 顶层是账号 A，`env.acct2` 是账号 B。`assets`、`d1_databases`、`secrets` 是 environment 不继承的键，必须在 `env.acct2` 中重复声明；`main`、`compatibility_date`、`placement`、`observability` 由顶层继承。
 
 ```jsonc
 {
@@ -228,7 +233,8 @@ dual-protocol-llm-gateway
     "acct2": {
       "name": "dual-protocol-llm-gateway",
       "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
-      "d1_databases": [{ "binding": "DB", "database_id": "账号B的D1 ID", ... }]
+      "d1_databases": [{ "binding": "DB", "database_id": "账号B的D1 ID", ... }],
+      "secrets": { "required": ["CONFIG_ENCRYPTION_KEY", "TOKEN_PEPPER"] }
     }
   }
 }
@@ -236,24 +242,23 @@ dual-protocol-llm-gateway
 
 ### 账号 B 一次性初始化
 
-1. **创建账号 B 的 D1**：登录**账号 B**（`pnpm exec wrangler login`），执行 `pnpm exec wrangler d1 create dual-protocol-llm-gateway`，把输出的 `database_id` 填进 `wrangler.jsonc` 的 `env.acct2.d1_databases[0].database_id`，提交并推送。D1 ID 不是密钥，可进仓库。
-2. **配置账号 B 的 Secrets**（登录账号 B 时执行，值须与账号 A 各自独立、不进仓库）：
+1. **创建账号 B 的 D1**：登录**账号 B**（`wrangler login`），执行 `wrangler d1 create dual-protocol-llm-gateway`，把输出的 `database_id` 填进 `wrangler.jsonc` 的 `env.acct2.d1_databases[0].database_id`，提交并推送。D1 ID 不是密钥，可进仓库。
+2. **配置账号 B 的 Secrets**（登录账号 B 时执行，值须与账号 A 各自独立、不进仓库；若提示 Worker 不存在则选择创建）：
 
    ```bash
-   pnpm exec wrangler secret put CONFIG_ENCRYPTION_KEY --env acct2
-   pnpm exec wrangler secret put TOKEN_PEPPER --env acct2
-   pnpm exec wrangler secret put ADMIN_TOKEN --env acct2
+   wrangler secret put CONFIG_ENCRYPTION_KEY --env acct2
+   wrangler secret put TOKEN_PEPPER --env acct2
+   wrangler secret put ADMIN_TOKEN --env acct2
    ```
-3. **在账号 B 的控制台连接同一 GitHub 仓库**：`Workers & Pages → Worker → Settings → Builds`，授权访问本仓库（同一仓库允许多个 Cloudflare 账号各自授权）。账号 B 的构建配置为：
+3. **建账号 B 的 Cloudflare API Token 并加为仓库 Secret**：在账号 B 的 Cloudflare `My Profile → API Tokens → Create Custom Token`，权限 `Workers Scripts: Edit`、`D1: Edit`、`Account Settings: Read`，账户资源仅选账号 B。然后把它加为仓库的 Actions Secret：
 
-   ```text
-   Production branch: main
-   构建命令:          无
-   部署命令:          npx wrangler d1 migrations apply DB --remote --env acct2 && npx wrangler deploy --env acct2
-   版本命令:          npx wrangler versions upload --env acct2
+   ```bash
+   gh secret set CLOUDFLARE_API_TOKEN_ACCT2 -R <owner>/<repo>
    ```
 
-账号 A 的构建配置保持不变（不带 `--env`）。账号 B 首次推送时，部署命令中的 `migrations apply --env acct2` 会把全部 migration 应用到账号 B 的新 D1，自动建好表结构，无需手动初始化。账号 B 的构建令牌同样需要 **D1 编辑** 权限。
+   工作流里的 `CLOUDFLARE_ACCOUNT_ID` 内联为账号 B 的 Account ID（非机密）。首次推送时工作流会先跑 `migrations apply --env acct2` 建好账号 B 的表结构，再 `deploy --env acct2`。
+
+`pnpm-workspace.yaml` 里的 `allowBuilds` 允许 `esbuild`/`sharp`/`workerd` 运行安装脚本，否则 CI（以及本地）的 `pnpm install --frozen-lockfile` 会因构建脚本被拦截而失败。
 
 ## 手动数据库操作
 
