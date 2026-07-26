@@ -38,6 +38,53 @@ function errorResponse(protocol: ClientProtocol, status: number, code: string, m
   return jsonResponse({ error: { message, type: code, param: null, code } }, status);
 }
 
+const CORS_EXPOSE_HEADERS = "x-gateway-conversion, x-gateway-dropped-fields";
+const CORS_DEFAULT_ALLOW_HEADERS =
+  "authorization, content-type, x-api-key, anthropic-version, anthropic-beta, idempotency-key";
+
+/**
+ * Browser-based clients (e.g. platform.agentscope.io's QwenPaw agent) fetch the
+ * model list and call the gateway cross-origin with an `Authorization` header,
+ * which triggers a CORS preflight. Reflect the request origin so those clients
+ * can read the response; without this the browser blocks the request.
+ */
+function corsHeaders(request: Request): Record<string, string> {
+  const origin = request.headers.get("origin");
+  const headers: Record<string, string> = {
+    "access-control-allow-origin": origin ?? "*",
+    "access-control-expose-headers": CORS_EXPOSE_HEADERS,
+    vary: "Origin",
+  };
+  if (origin) headers["access-control-allow-credentials"] = "true";
+  return headers;
+}
+
+function corsPreflight(request: Request): Response {
+  const requestedHeaders = request.headers.get("access-control-request-headers");
+  return new Response(null, {
+    status: 204,
+    headers: {
+      ...corsHeaders(request),
+      "access-control-allow-methods": "GET, POST, OPTIONS",
+      "access-control-allow-headers": requestedHeaders ?? CORS_DEFAULT_ALLOW_HEADERS,
+      "access-control-max-age": "86400",
+    },
+  });
+}
+
+function withCors(response: Response, request: Request): Response {
+  const headers = new Headers(response.headers);
+  for (const [name, value] of Object.entries(corsHeaders(request))) {
+    if (name === "vary") headers.append("vary", value);
+    else headers.set(name, value);
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 function pathRoute(pathname: string): { protocol: ClientProtocol; endpoint: Endpoint } | null {
   const path = pathname.replace(/\/+$/, "");
   if (path === "/openai/v1/chat/completions" || path === "/v1/chat/completions") {
@@ -346,14 +393,17 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    if (request.method === "OPTIONS") return corsPreflight(request);
     const route = pathRoute(new URL(request.url).pathname);
     const protocol: ClientProtocol = route?.protocol ?? "openai";
     try {
-      return await handleRequest(request, env, ctx);
+      return withCors(await handleRequest(request, env, ctx), request);
     } catch (error) {
-      if (error instanceof GatewayError) return errorResponse(protocol, error.status, error.code, error.message);
+      if (error instanceof GatewayError) {
+        return withCors(errorResponse(protocol, error.status, error.code, error.message), request);
+      }
       console.error("gateway_error", error instanceof Error ? error.message : String(error));
-      return errorResponse(protocol, 500, "gateway_error", "Internal gateway error.");
+      return withCors(errorResponse(protocol, 500, "gateway_error", "Internal gateway error."), request);
     }
   },
 } satisfies ExportedHandler<Env>;
