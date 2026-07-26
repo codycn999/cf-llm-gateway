@@ -134,6 +134,46 @@ describe("worker routing", () => {
       data: [{ id: "gpt" }],
       gateway_key: { name: "Test client" },
     });
+    expect(response.headers.get("access-control-allow-origin")).toBe("*");
+  });
+
+  it("answers a CORS preflight without requiring a gateway key", async () => {
+    const env = await envWith({
+      id: "openai",
+      protocol: "openai",
+      baseUrl: "https://api.openai.example/v1",
+      apiKey: "upstream-secret",
+      models: [{ alias: "gpt", upstream: "gpt" }],
+    });
+    const response = await worker.fetch(new Request("https://gateway.example/v1/models", {
+      method: "OPTIONS",
+      headers: {
+        origin: "https://platform.agentscope.io",
+        "access-control-request-method": "GET",
+        "access-control-request-headers": "authorization",
+      },
+    }), env, context());
+
+    expect(response.status).toBe(204);
+    expect(response.headers.get("access-control-allow-origin")).toBe("https://platform.agentscope.io");
+    expect(response.headers.get("access-control-allow-methods")).toContain("GET");
+    expect(response.headers.get("access-control-allow-headers")).toBe("authorization");
+    expect(response.headers.get("access-control-allow-credentials")).toBe("true");
+  });
+
+  it("reflects the request origin on cross-origin model fetches", async () => {
+    const response = await worker.fetch(new Request("https://gateway.example/v1/models", {
+      headers: { authorization: "Bearer sk-gw-test", origin: "https://platform.agentscope.io" },
+    }), await envWith({
+      id: "openai",
+      protocol: "openai",
+      baseUrl: "https://api.openai.example/v1",
+      apiKey: "upstream-secret",
+      models: [{ alias: "gpt", upstream: "gpt" }],
+    }), context());
+
+    expect(response.headers.get("access-control-allow-origin")).toBe("https://platform.agentscope.io");
+    expect(response.headers.get("vary")).toContain("Origin");
   });
 
   it("preserves a native OpenAI response body", async () => {
