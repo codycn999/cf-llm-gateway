@@ -88,13 +88,19 @@ h1 { margin-bottom: 6px; font-family: Georgia, "Times New Roman", serif; font-si
 .badge { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 11px; white-space: nowrap; }
 .badge.live { border-color: rgba(var(--accent-rgb), .24); background: rgba(var(--accent-rgb), .09); color: var(--mint); }
 .endpoint-list { display: grid; gap: 6px; margin: 12px 0; }
-.endpoint-item { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto auto; gap: 9px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--inset); }
-.protocol { font-size: 11px; font-weight: 800; letter-spacing: .09em; text-transform: uppercase; }
-.cap-badge { padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 10px; white-space: nowrap; color: var(--muted); cursor: help; }
-.cap-badge.both { border-color: rgba(var(--accent-rgb), .24); background: rgba(var(--accent-rgb), .09); color: var(--mint); }
-.cap-badge.partial { border-color: rgba(240, 200, 110, .28); background: rgba(240, 200, 110, .09); color: #f0c86e; }
-.cap-badge.none { border-color: rgba(240, 120, 120, .28); background: rgba(240, 120, 120, .09); color: #f08a8a; }
-.cap-badge.unknown { opacity: .75; }
+.endpoint-item { display: grid; grid-template-columns: 16px minmax(0, 1fr) 16px auto; gap: 9px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--inset); }
+/* Protocol / capability shown as a single colored dot; fixed-width cells keep
+   every “测试连接” button vertically aligned across rows. */
+.proto-dot, .cap-dot { justify-self: center; width: 10px; height: 10px; border-radius: 999px; cursor: help; }
+.proto-dot.anthropic { background: #c0603a; box-shadow: 0 0 0 3px rgba(192, 96, 58, .16); }
+.proto-dot.openai { background: #2fa572; box-shadow: 0 0 0 3px rgba(47, 165, 114, .16); }
+.proto-dot.unknown { background: var(--faint); }
+.cap-dot.chat { background: #5b9bd5; box-shadow: 0 0 0 3px rgba(91, 155, 213, .16); }
+.cap-dot.both { background: var(--mint); box-shadow: 0 0 0 3px rgba(var(--accent-rgb), .16); }
+.cap-dot.responses { background: var(--amber); box-shadow: 0 0 0 3px rgba(247, 201, 107, .16); }
+.cap-dot.none { background: var(--danger); box-shadow: 0 0 0 3px rgba(255, 143, 136, .16); }
+.cap-dot.unknown { background: transparent; border: 1.5px dashed var(--faint); }
+.cap-dot.placeholder { background: none; box-shadow: none; cursor: default; }
 .endpoint-url { min-width: 0; overflow: hidden; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .mini-action { border: 0; background: none; color: var(--mint); font-size: 11px; cursor: pointer; }
 .model-chips { display: flex; flex-wrap: wrap; gap: 6px; min-height: 26px; }
@@ -214,6 +220,6 @@ em { margin-left: 5px; color: var(--muted); font-style: normal; }
   .model-row { grid-template-columns: 1fr; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
   .remove-model { width: 100%; }
   .scope-options, .model-permission-list, .secret-actions { grid-template-columns: 1fr; }
-  .endpoint-item { grid-template-columns: 74px minmax(0, 1fr); }
+  .endpoint-item { grid-template-columns: 16px minmax(0, 1fr) 16px; }
   .endpoint-item .mini-action { grid-column: 1 / -1; text-align: left; }
 }

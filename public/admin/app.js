@@ -94,21 +94,34 @@ function capabilitySummary(chat, responses) {
   const unknown = (value) => value === null || value === undefined;
   if (unknown(chat) || unknown(responses)) return { text: "检测未完成", cls: "unknown" };
   if (chat && responses) return { text: "Chat + Responses", cls: "both" };
-  if (chat) return { text: "仅 Chat", cls: "partial" };
-  if (responses) return { text: "仅 Responses", cls: "partial" };
+  if (chat) return { text: "仅 Chat", cls: "chat" };
+  if (responses) return { text: "仅 Responses", cls: "responses" };
   return { text: "均不支持", cls: "none" };
 }
 
-function capabilityBadge(endpoint) {
-  if (endpoint.protocol !== "openai") return "";
+function protocolDot(protocol) {
+  const map = {
+    anthropic: { cls: "anthropic", label: "Anthropic 协议" },
+    openai: { cls: "openai", label: "OpenAI 协议" },
+  };
+  const info = map[protocol] || { cls: "unknown", label: protocol };
+  return `<span class="proto-dot ${info.cls}" title="${escapeHtml(info.label)}" aria-label="${escapeHtml(info.label)}"></span>`;
+}
+
+function capabilityDot(endpoint) {
+  // Only OpenAI upstreams carry the chat/responses distinction; render an empty
+  // slot for others so the “测试连接” button lines up across every row.
+  if (endpoint.protocol !== "openai") {
+    return `<span class="cap-dot placeholder" aria-hidden="true"></span>`;
+  }
   if (!endpoint.capabilitiesCheckedAt) {
-    return `<span class="cap-badge unknown" title="尚未探测。点击“测试连接”检测该上游支持哪些 OpenAI 端点。">端点未检测</span>`;
+    return `<span class="cap-dot unknown" title="端点未检测：点击“测试连接”检测该上游支持哪些 OpenAI 端点。" aria-label="端点未检测"></span>`;
   }
   const { text, cls } = capabilitySummary(endpoint.supportsChat, endpoint.supportsResponses);
   const title = cls === "unknown"
     ? "部分端点未能探测，请重试“测试连接”"
-    : "最近一次测试探测到的 OpenAI 请求端点支持情况";
-  return `<span class="cap-badge ${cls}" title="${title}">${text}</span>`;
+    : `端点支持：${text}`;
+  return `<span class="cap-dot ${cls}" title="${escapeHtml(title)}" aria-label="${escapeHtml(text)}"></span>`;
 }
 
 function renderProviders() {
@@ -126,9 +139,9 @@ function renderProviders() {
       <div class="endpoint-list">
         ${provider.endpoints.map((endpoint) => `
           <div class="endpoint-item">
-            <span class="protocol">${escapeHtml(endpoint.protocol)}</span>
+            ${protocolDot(endpoint.protocol)}
             <span class="endpoint-url" title="${escapeHtml(endpoint.baseUrl)}">${escapeHtml(endpoint.baseUrl)} · ${escapeHtml(endpoint.apiKeyHint)}</span>
-            ${capabilityBadge(endpoint)}
+            ${capabilityDot(endpoint)}
             <button class="mini-action" data-test-provider="${provider.id}" data-protocol="${endpoint.protocol}" type="button">测试连接</button>
           </div>
         `).join("")}
